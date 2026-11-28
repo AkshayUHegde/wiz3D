@@ -611,7 +611,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_CreateDevice(
         const bool halfSbs     = (m == (uint32_t)OUTMODE_HALF_SIDE_BY_SIDE);
         const bool zondision   = (m == (uint32_t)OUTMODE_ZONDISION);
         const bool threedv     = (m == (uint32_t)OUTMODE_3DVISION_GLASSES);
-        if (!computeRail && !halfSbs && !zondision && !threedv)
+        const bool katanga     = (m == (uint32_t)OUTMODE_KATANGA);
+        const bool mirror      = (m == (uint32_t)OUTMODE_STEREO_MIRROR);
+        if (!computeRail && !halfSbs && !zondision && !threedv && !katanga && !mirror)
         {
             const char* mode = OutputModeToCanonical((int)gInfo.OutputMode);
             Log("OutputMode %d (%s) is not yet wired on the Vulkan layer: half side-by-side is used\n",
@@ -656,6 +658,7 @@ static VKAPI_ATTR void VKAPI_CALL Hook_DestroyDevice(VkDevice device, const VkAl
         FgDestroy(d);
     }
     ThreeDVisionShutdown(d);
+    KatangaShutdown(d);
     d->DestroyDevice(device, pAllocator);
     Log("  device destroyed\n");
     ::wiz3d::ZondisionShutdown();

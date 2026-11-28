@@ -178,7 +178,8 @@ namespace wiz3d { namespace vk {
     X(GetMemoryWin32HandlePropertiesKHR)
 
 // Resolved like the list above plus the EXT alias, and legitimately null when the game did not enable the
-// extension: extended dynamic state 1-3, vertex input, feedback loop, maintenance5, copy commands 2, semaphore import.
+// extension: extended dynamic state 1-3, vertex input, feedback loop, maintenance5, copy commands 2, semaphore import,
+// external-memory export (Katanga).
 #define WIZ3D_VK_OPTIONAL_DEVICE_FUNCS(X)        \
     X(GetBufferDeviceAddress)                    \
     X(ResetQueryPool)                            \
@@ -236,7 +237,8 @@ namespace wiz3d { namespace vk {
     X(CmdEndConditionalRenderingEXT)             \
     X(CreateBufferView)                          \
     X(DestroyBufferView)                         \
-    X(ImportSemaphoreWin32HandleKHR)
+    X(ImportSemaphoreWin32HandleKHR)             \
+    X(GetMemoryWin32HandleKHR)
 
 struct InstanceData
 {
@@ -1053,6 +1055,17 @@ bool ThreeDVisionFrame(DeviceData* d, SwapchainInfo& sc, VkQueue queue, uint32_t
                        VkImage left, VkImage right, uint32_t w, uint32_t h,
                        VkSemaphore* outDone);
 void ThreeDVisionShutdown(DeviceData* d);
+
+// Katanga output through a VK->D3D11 KMT-shared SBS texture (KatangaVK.cpp).
+// Each frame: wait Katanga's setup mutex, copy both eyes into the shared SBS
+// halves, WAIT the submit fence (pure-mutex protocol has no better sync),
+// release the mutex. On shutdown, null the mapped view then release the
+// texture.
+bool KatangaSelected();
+bool KatangaFrame(DeviceData* d, SwapchainInfo& sc, VkQueue queue, uint32_t idx,
+                  VkImage left, VkImage right, uint32_t w, uint32_t h,
+                  VkSemaphore* outDone);
+void KatangaShutdown(DeviceData* d);
 
 // SR weave through a private D3D11 device and shared textures (Weave.cpp).
 // Lock held for all of these.

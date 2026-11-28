@@ -298,6 +298,23 @@ void CompositePresent(DeviceData* d, VkQueue queue, VkPresentInfoKHR* info, std:
             static bool s_fellBack = false;
             if (!s_fellBack) { s_fellBack = true; Log("Weave unavailable, presenting side-by-side\n"); }
         }
+        // Katanga: bo3b's open-source stereo viewer. Needs Katanga already running (setup
+        // mutex opens / returns null). Pure-mutex protocol stalls the frame once on submit
+        // but produces a wide-SBS shared texture Katanga composes on its D3D11 side.
+        if (KatangaSelected() && graphics)
+        {
+            VkSemaphore done = VK_NULL_HANDLE;
+            const uint32_t w = sc.ci.imageExtent.width;
+            const uint32_t h = sc.ci.imageExtent.height;
+            if (KatangaFrame(d, sc, queue, idx, img, sib, w, h, &done))
+            {
+                outWait.push_back(done);
+                continue;
+            }
+            static bool s_fellBack = false;
+            if (!s_fellBack) { s_fellBack = true; Log("Katanga unavailable (not running?), presenting side-by-side\n"); }
+        }
+
         // 3D Vision Direct output: NV3D-Lib-vks3d bridges our shared VkImage into a D3D11
         // stereo texture, D3D9Ex + NvAPI drive the DXGI stereo pair on the monitor. On
         // success the fragment/compute composite below is skipped and the caller's
