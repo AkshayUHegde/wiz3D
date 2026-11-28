@@ -79,6 +79,24 @@
       <DelayLoadDLLs>SimulatedRealityCore32.dll;SimulatedRealityDirectX32.dll;SimulatedRealityOpenGL32.dll;opencv_world343.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
     </Link>
   </ItemDefinitionGroup>
+  <!-- NV3D-Lib-vks3d is LGPL-2.1 and in-tree under lib/ (gitignored). When the
+       fork is built locally the ThreeDVisionVK.cpp real code links against it.
+       CI (no fork populated) builds a stub-only 3D Vision Direct path — the
+       wrapper still ships, OUTMODE_3DVISION_GLASSES just falls back to Half-SBS. -->
+  <PropertyGroup>
+    <HasNV3DLibVks3d>false</HasNV3DLibVks3d>
+    <HasNV3DLibVks3d Condition="Exists('$(MSBuildThisFileDirectory)..\lib\NV3D-Lib\NV3D-Lib-vks3d\NV3DLib\lib\x64\Release-MT\NV3DLib-mt.lib')">true</HasNV3DLibVks3d>
+  </PropertyGroup>
+  <ItemDefinitionGroup Condition="'$(Platform)'=='x64' AND '$(HasNV3DLibVks3d)'=='true'">
+    <ClCompile>
+      <AdditionalIncludeDirectories>$(MSBuildThisFileDirectory)..\lib\NV3D-Lib\NV3D-Lib-vks3d\NV3DLib\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>WIZ3D_HAVE_NV3DLIB_VKS3D=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <Link>
+      <AdditionalLibraryDirectories>$(MSBuildThisFileDirectory)..\lib\NV3D-Lib\NV3D-Lib-vks3d\NV3DLib\lib\x64\Release-MT;$(MSBuildThisFileDirectory)..\lib\NV3D-Lib\NV3D-Lib-vks3d\external\nvapi\amd64;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>NV3DLib-mt.lib;nvapi64.lib;d3d9.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Platform)'=='x64'">
     <Link>
       <DelayLoadDLLs>SimulatedRealityCore.dll;SimulatedRealityDirectX.dll;SimulatedRealityOpenGL.dll;opencv_world343.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
@@ -107,6 +125,7 @@
     <ClCompile Include="FrameGenVK.cpp" />
     <ClCompile Include="Composite.cpp" />
     <ClCompile Include="CompositeCompute.cpp" />
+    <ClCompile Include="ThreeDVisionVK.cpp" />
     <ClCompile Include="OSDRendererVK.cpp" />
     <ClCompile Include="ScreenshotVK.cpp" />
     <ClCompile Include="ProfileVK.cpp" />

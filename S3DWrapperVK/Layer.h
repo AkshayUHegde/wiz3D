@@ -1034,6 +1034,15 @@ void ScreenshotCopy(DeviceData* d, VkCommandBuffer cb, VkImage left, VkImage rig
 void ScreenshotWrite(DeviceData* d, VkQueue queue);   // after the submit holding the copies
 void ScreenshotDestroy(DeviceData* d);
 
+// 3D Vision Direct output through NV3D-Lib-vks3d's inverted-export flow
+// (ThreeDVisionVK.cpp). Each frame copies left/right eyes into NV3DLib's
+// shared SBS image, signals a timeline semaphore, and the lib's D3D9Ex +
+// NvAPI side does the DXGI stereo present. Needs R418/R425-era drivers.
+bool ThreeDVisionSelected();
+bool ThreeDVisionFrame(DeviceData* d, VkCommandBuffer cb, VkQueue queue,
+                       VkImage left, VkImage right, uint32_t w, uint32_t h);
+void ThreeDVisionShutdown(DeviceData* d);
+
 // SR weave through a private D3D11 device and shared textures (Weave.cpp).
 // Lock held for all of these.
 bool WeaveSelected();

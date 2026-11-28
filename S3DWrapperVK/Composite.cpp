@@ -298,6 +298,16 @@ void CompositePresent(DeviceData* d, VkQueue queue, VkPresentInfoKHR* info, std:
             static bool s_fellBack = false;
             if (!s_fellBack) { s_fellBack = true; Log("Weave unavailable, presenting side-by-side\n"); }
         }
+        // 3D Vision Direct output: scaffolded in session A (CreateInterfaceVulkan + VkImage/
+        // VkSemaphore import land on first call). Session B will implement the per-frame copy
+        // + Present. For now ThreeDVisionFrame returns false and we fall through to Half-SBS.
+        if (ThreeDVisionSelected() && graphics)
+        {
+            const uint32_t w = sc.ci.imageExtent.width;
+            const uint32_t h = sc.ci.imageExtent.height;
+            if (ThreeDVisionFrame(d, sc.cmds[idx], queue, img, sib, w, h)) { continue; }
+            // scaffold-return: fall through
+        }
         // Side by side squeezes each eye with a blit, which a queue family with no graphics cannot record.
         if (!graphics)
         {

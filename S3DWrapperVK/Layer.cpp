@@ -599,17 +599,19 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_CreateDevice(
     // (Full-SBS, Half/Full-TAB, Anaglyph, Row/Column Interleaved, Checker) alongside the
     // fragment-shader Half-SBS (1). SR Weave (9) stays its own rail (Weave.cpp).
     // OUTMODE_ZONDISION (13) rides the Half-SBS fragment path and drives the Zondision
-    // display's own 3D state through ZimoAdapter.dll (ZondisionVK.cpp).
-    // Modes 10 (Mirror), 11 (3D Vision), 12 (Katanga) are not yet wired on Vulkan; they
-    // fall back to Half-SBS and are named in this row. 3D Vision specifically needs an
-    // NV3D-Lib Vulkan interop extension (its own PR).
+    // display's own 3D state through ZimoAdapter.dll (S3DAPI/Zondision.cpp).
+    // OUTMODE_3DVISION_GLASSES (11) rides its own rail (ThreeDVisionVK.cpp) through
+    // NV3D-Lib-vks3d's Vulkan backend -- needs R418/R425-era drivers.
+    // Modes 10 (Mirror), 12 (Katanga) are not yet wired on Vulkan; they fall back to
+    // Half-SBS and are named in this row.
     if (d->stereoEnabled && !WeaveSelected())
     {
         const uint32_t m = (uint32_t)gInfo.OutputMode;
         const bool computeRail = (m == 2u || m == 3u || m == 4u || m == 5u || m == 6u || m == 7u || m == 8u);
         const bool halfSbs     = (m == (uint32_t)OUTMODE_HALF_SIDE_BY_SIDE);
         const bool zondision   = (m == (uint32_t)OUTMODE_ZONDISION);
-        if (!computeRail && !halfSbs && !zondision)
+        const bool threedv     = (m == (uint32_t)OUTMODE_3DVISION_GLASSES);
+        if (!computeRail && !halfSbs && !zondision && !threedv)
         {
             const char* mode = OutputModeToCanonical((int)gInfo.OutputMode);
             Log("OutputMode %d (%s) is not yet wired on the Vulkan layer: half side-by-side is used\n",
@@ -653,6 +655,7 @@ static VKAPI_ATTR void VKAPI_CALL Hook_DestroyDevice(VkDevice device, const VkAl
         TilesDestroy(d);
         FgDestroy(d);
     }
+    ThreeDVisionShutdown(d);
     d->DestroyDevice(device, pAllocator);
     Log("  device destroyed\n");
     ::wiz3d::ZondisionShutdown();
