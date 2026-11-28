@@ -2624,6 +2624,55 @@
 			</Preset>
 		</Presets>
 	</Profile>
+	<!-- Modern Anvil Next 2.0 (DX11/DX12): stereo-engine toggles use the default seed.
+	     Field-tune per report; profiles exist so the config file matches each exe name. -->
+	<Profile Name="Assassin's Creed: Unity">
+		<File Name="ACU.exe" />
+	</Profile>
+	<Profile Name="Assassin's Creed: Syndicate">
+		<File Name="ACS.exe" />
+	</Profile>
+	<Profile Name="Assassin's Creed: Origins">
+		<File Name="ACOrigins.exe" />
+	</Profile>
+	<Profile Name="Assassin's Creed: Odyssey">
+		<File Name="ACOdyssey.exe" />
+	</Profile>
+	<Profile Name="Assassin's Creed: Valhalla">
+		<File Name="ACValhalla.exe" />
+		<File Name="ACValhalla_Plus.exe" />
+	</Profile>
+	<Profile Name="Assassin's Creed: Mirage">
+		<File Name="ACMirage.exe" />
+		<File Name="ACMirage_Plus.exe" />
+	</Profile>
+	<Profile Name="Rainbow Six Siege">
+		<File Name="RainbowSix.exe" />
+		<File Name="RainbowSix_BE.exe" />
+		<File Name="RainbowSix_Vulkan.exe" />
+	</Profile>
+	<Profile Name="For Honor">
+		<File Name="ForHonor.exe" />
+	</Profile>
+	<Profile Name="Steep">
+		<File Name="Steep.exe" />
+	</Profile>
+	<!-- Snowdrop engine (The Division, Avatar, Star Wars Outlaws): stub profiles
+	     so each exe name is matched. Default stereo-engine seed; tune per report. -->
+	<Profile Name="Tom Clancy's The Division">
+		<File Name="TheDivision.exe" />
+	</Profile>
+	<Profile Name="Tom Clancy's The Division 2">
+		<File Name="TheDivision2.exe" />
+		<File Name="TheDivisionGame.exe" />
+	</Profile>
+	<Profile Name="Avatar: Frontiers of Pandora">
+		<File Name="Avatar.exe" />
+	</Profile>
+	<Profile Name="Star Wars Outlaws">
+		<File Name="Outlaws.exe" />
+		<File Name="Outlaws_Plus.exe" />
+	</Profile>
 	<Profile Name="Rainbow Six Vegas">
 		<File Name="R6Vegas_Game.exe" />
 		<MultiWindowsMode Value="1"/>
