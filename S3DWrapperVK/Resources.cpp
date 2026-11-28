@@ -369,11 +369,55 @@ static VKAPI_ATTR void VKAPI_CALL Hook_DestroyImage(VkDevice device, VkImage ima
     d->DestroyImage(device, image, pAllocator);
 }
 
+// Issue #56 (Longshot / Lichii-family recomp, 12 GB RTX 4070 Ti): texture-heavy games
+// accumulate 1k-2k mirrors; "game textures + full mirror" eventually exceeds device
+// memory and vkAllocateMemory starts refusing, culminating in VK_ERROR_DEVICE_LOST.
+// Cap total mirror memory so further images stay mono instead of letting the device die.
+// Config: VKMirrorVramCapMB (0 = auto = 50% of DEVICE_LOCAL heap, reserving the rest for
+// game textures + swapchain + driver overhead). Per-game override via the profile.
+static int MirrorCapMB(DeviceData* d)
+{
+    const int configCap = Vk().VKMirrorVramCapMB;
+    if (configCap > 0) return configCap;
+
+    // Auto: 50% of the largest DEVICE_LOCAL heap. Doesn't query free VRAM (we didn't
+    // enable VK_EXT_memory_budget), but heap size is universally available.
+    VkPhysicalDeviceMemoryProperties mp = {};
+    d->inst->GetPhysicalDeviceMemoryProperties(d->physDev, &mp);
+    VkDeviceSize deviceHeap = 0;
+    for (uint32_t i = 0; i < mp.memoryHeapCount; ++i)
+        if ((mp.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) &&
+            mp.memoryHeaps[i].size > deviceHeap)
+            deviceHeap = mp.memoryHeaps[i].size;
+    const long long heapMB = (long long)(deviceHeap / (1024ull * 1024ull));
+    long long cap = heapMB / 2;
+    if (cap < 512) cap = 512;         // never less than 0.5 GB; stereo barely functions below
+    return (int)cap;
+}
+
 // The right eye's copy of a game allocation: same size and type (and, for buffer twins, allocate
 // flags), so whatever the game binds at an offset can be twinned at the same offset.
 VkDeviceMemory EnsureMirror(DeviceData* d, MemoryInfo& mi)
 {
     if (mi.mirror) return mi.mirror;
+
+    // VRAM-aware cap: refuse further mirrors once cumulative mirror memory hits the cap.
+    // Downstream BindSibling then falls through to the mono path for the sibling, exactly
+    // the same visual result as VKSiblingBudget hitting its count cap.
+    static int s_capMB = 0;
+    if (s_capMB == 0) s_capMB = MirrorCapMB(d);
+    const long long usedMB = d->perf.vramAdded.load(std::memory_order_relaxed) / (1024 * 1024);
+    const long long nextMB = (long long)(mi.size / (1024 * 1024));
+    if (usedMB + nextMB > s_capMB)
+    {
+        static std::atomic<bool> warned{false};
+        if (!warned.exchange(true, std::memory_order_relaxed))
+            Log("[mirror] VRAM cap %d MB reached (%lld MB mirrored, next alloc %lld MB); further images stay mono. Override with <VKMirrorVramCapMB Value=\"N\"/> in the game profile.\n",
+                s_capMB, usedMB, nextMB);
+        mi.mirror = VK_NULL_HANDLE;
+        return VK_NULL_HANDLE;
+    }
+
     VkMemoryAllocateFlagsInfo fl = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO };
     VkMemoryAllocateInfo mai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
     mai.allocationSize = mi.size;

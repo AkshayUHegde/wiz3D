@@ -24,6 +24,7 @@ struct VkSwitches
     bool  VKScreenMarch           = false;  // FS screen marches toward a left-camera projected point end at this eye's
     bool  VKDoubleStorageImages   = true;   // storage-only images (compute outputs) get a right-eye sibling
     int   VKSiblingBudget         = 0;      // cap on the number of siblings; 0 = unlimited
+    int   VKMirrorVramCapMB       = 0;      // total MB of mirror memory allowed before further images stay mono; 0 = auto-detect via VK_EXT_memory_budget (85% of free DEVICE_LOCAL heap), fallback uncapped
     int   VKUiTargetMaxPixels     = 0;      // off-aspect colour targets up to this many pixels stay mono; 0 = none
     bool  VKSmallDrawUnshift      = true;   // non-instanced replay draws of 6 vertices or fewer take the sep=0 set
     float VKEdgeCrop              = 0.0f;   // crop the edge strip the eye shift uncovers, as a multiple of it

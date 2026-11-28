@@ -32,7 +32,7 @@ struct Switch { const char* name; Kind kind; size_t offset; };
 const Switch kSwitches[] = {
     F(VKSeparationScale), B(VKSkipUnitW), F(VKNearClamp), B(VKDoubleStorageImages), I(VKSiblingBudget), B(VKTileListsLeft),
     B(VKScreenMarch), I(VKUiTargetMaxPixels), B(VKSmallDrawUnshift), F(VKEdgeCrop),
-    I(VKAnaglyphColour), I(VKAnaglyphMethod), B(VKGprPositionChain),
+    I(VKAnaglyphColour), I(VKAnaglyphMethod), I(VKMirrorVramCapMB), B(VKGprPositionChain),
     B(VKServeFallback), B(VKValidateInverse), B(VKRepointLearnedSets), B(VKEqualPassSelfShift),
     B(VKMaskMatrixSpan), B(VKDoubleArrayImages), B(VKMixedFramebufferMono), B(VKMajorityP11), B(VKChainThroughBitcast),
     B(VKDynamicRendering), B(VKBufferTwins), B(VKFsCameraWindows), B(VKScreenReadVaryings), B(VKDoubleTransferImages),

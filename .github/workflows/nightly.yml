@@ -112,8 +112,16 @@ jobs:
             **Commit:** [`${{ steps.stamp.outputs.sha }}`](https://github.com/${{ github.repository }}/commit/${{ github.sha }})
             **Built:** ${{ steps.stamp.outputs.date }}
 
-            Zondision runtime (ZimoAdapter.dll + 3DS_SDK.dll + jsoncpp.dll) and
-            SR-Native are not included -- their SDKs live on local build PCs only.
+            The following vendor runtimes are not bundled with nightlies -- their
+            SDKs live on local build PCs only:
+            - Zondision (ZimoAdapter.dll + 3DS_SDK.dll + jsoncpp.dll)
+            - SR Runtime (the Leia / Samsung Odyssey weaver DLLs backing SR Weave)
+            - NVIDIA 3D Vision drivers (R418/R425 era, needed for shutter glasses
+              output). Install Vision Restoration from
+              https://github.com/pancreations/nv3d-vision-restoration
+              if you want to test the 3D Vision Direct output on a modern driver.
+
+            Install any of those separately if you plan to test those output modes.
           files: ${{ steps.pack.outputs.zip }}
           prerelease: true
           draft: false
