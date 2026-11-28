@@ -454,10 +454,14 @@ OsdTarget* EnsureTarget(DeviceData* d, OsdState* o, const OsdPass& pass, VkImage
 
 // ShowOSD: 2 shows the strip always, 1 for two seconds after a setting changed, 0 never.
 // 0.4.4 ShaderHunterVK: while hunt mode is active, the strip is always shown so
-// the user sees which CRC is currently cycled (independent of ShowOSD).
+// the user sees which CRC is currently cycled (independent of ShowOSD). The
+// Numpad 3 save-toast also forces the strip visible for its 2.5 s life even
+// when hunt mode is off (user may have Ctrl+Num0'd out mid-toast).
 bool WantStatus(const OsdState* o)
 {
     if (HunterIsActive()) return true;
+    const HunterState h = HunterGetState();
+    if (h.flashDeadline && (uint64_t)GetTickCount64() < h.flashDeadline) return true;
     if (gInfo.ShowOSD >= 2) return true;
     if (gInfo.ShowOSD == 0) return false;
     return GetTickCount64() < o->statusUntil;
@@ -470,9 +474,17 @@ bool WantStatus(const OsdState* o)
 // Stage 4 can add a second slot for the Numpad help footer if we want it.
 void BuildStatusText(wchar_t* out, size_t cap)
 {
+    const HunterState hShared = HunterGetState();
+    // Numpad 3 save-toast wins over everything else for its 2.5 s life: the
+    // user just pressed capture and wants confirmation the file wrote.
+    if (hShared.flashDeadline && (uint64_t)GetTickCount64() < hShared.flashDeadline && hShared.flashLeaf[0])
+    {
+        _snwprintf_s(out, cap, _TRUNCATE, L"Shader saved: %hs", hShared.flashLeaf);
+        return;
+    }
     if (HunterIsActive())
     {
-        const HunterState h = HunterGetState();
+        const HunterState& h = hShared;
         if (h.hiddenCRC == 0)
         {
             _snwprintf_s(out, cap, _TRUNCATE,

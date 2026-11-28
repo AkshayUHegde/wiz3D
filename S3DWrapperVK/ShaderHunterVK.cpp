@@ -17,6 +17,9 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <windows.h>
+#include <shlwapi.h>
+#pragma comment(lib, "Shlwapi.lib")
 
 namespace wiz3d { namespace vk {
 
@@ -35,6 +38,12 @@ using CrcStageKey = uint64_t;
 inline CrcStageKey MakeKey(uint32_t crc, HuntStage s) { return (uint64_t(crc) << 1) | (uint64_t)s; }
 
 std::unordered_map<CrcStageKey, HuntMeta>   s_known;
+
+// Stage-2 capture bytes, keyed on CRC alone (stage is unknown at
+// vkCreateShaderModule time; the capture path derives it from the hidden
+// key's stage field set at NoteDraw time).
+std::unordered_map<uint32_t, std::shared_ptr<std::vector<uint8_t>>> s_spirvByCrc;
+
 std::unordered_set<CrcStageKey>             s_drewThisFrame;
 std::unordered_map<CrcStageKey, uint32_t>   s_drawCountForFrame;
 std::vector<CrcStageKey>                    s_cycle;
@@ -84,22 +93,16 @@ void HLog(const char* fmt, ...)
 
 bool HunterIsActive() { return PathIsOn(); }
 
-void HunterNoteCreated(uint32_t crc, HuntStage stage, const void* spirv, uint32_t sizeBytes)
+void HunterNoteSpirv(uint32_t crc, const void* spirv, uint32_t sizeBytes)
 {
-    if (!crc) return;
+    if (!crc || !spirv || !sizeBytes) return;
+    // 4 MiB size guard: ray-tracing-heavy UE5 modules can push past this;
+    // skip retention there and let the capture report note the gap.
+    if (sizeBytes > 4u * 1024u * 1024u) return;
     std::lock_guard<std::mutex> g(s_lock);
-    HuntMeta m;
-    m.stage = stage;
-    if (spirv && sizeBytes)
-    {
-        // Retain the SPIR-V for Stage-2 capture. Size-guard: skip retention
-        // for very large modules (> 4 MiB) so a ray-tracing-heavy UE5 title
-        // doesn't bloat Hunter state. Capture will note "no bytecode" there.
-        if (sizeBytes <= 4u * 1024u * 1024u)
-            m.spirv = std::make_shared<std::vector<uint8_t>>(
-                (const uint8_t*)spirv, (const uint8_t*)spirv + sizeBytes);
-    }
-    s_known[MakeKey(crc, stage)] = m;
+    if (s_spirvByCrc.count(crc)) return;  // first-seen wins; SPIR-V is content-addressed
+    s_spirvByCrc[crc] = std::make_shared<std::vector<uint8_t>>(
+        (const uint8_t*)spirv, (const uint8_t*)spirv + sizeBytes);
 }
 
 void HunterNoteDraw(uint32_t vsCrc, uint32_t fsCrc)
@@ -256,6 +259,246 @@ void HunterOnCycleNext()
          (uint32_t)(k >> 1),
          ((k & 1) ? "FS" : "VS"),
          s_cycleIdx + 1, s_cycle.size());
+}
+
+namespace {
+
+// Game exe directory. Vulkan layers don't carry gInfo.DriverDirectory the way
+// the DX wrappers do (layer-DLL path != game path when the loader injects us
+// from a system dir), so we derive from the main exe module. Returns false
+// if GetModuleFileName fails.
+bool GameExeDir(wchar_t* out, size_t cap)
+{
+    wchar_t path[MAX_PATH] = {};
+    if (!GetModuleFileNameW(nullptr, path, MAX_PATH)) return false;
+    wchar_t* slash = wcsrchr(path, L'\\');
+    if (!slash) return false;
+    *(slash + 1) = L'\0';
+    if (wcslen(path) + 1 > cap) return false;
+    wcscpy_s(out, cap, path);
+    return true;
+}
+
+// Game exe name without extension. "Blah\Game.exe" -> "Game". Falls back to
+// "Game" on any failure so the capture path always writes somewhere.
+void GameName(wchar_t* out, size_t cap)
+{
+    wchar_t path[MAX_PATH] = {};
+    if (!GetModuleFileNameW(nullptr, path, MAX_PATH)) { wcscpy_s(out, cap, L"Game"); return; }
+    wchar_t* slash = wcsrchr(path, L'\\');
+    const wchar_t* leaf = slash ? slash + 1 : path;
+    wcscpy_s(out, cap, leaf);
+    wchar_t* dot = wcsrchr(out, L'.');
+    if (dot) *dot = L'\0';
+    if (out[0] == L'\0') wcscpy_s(out, cap, L"Game");
+}
+
+// Build the Hunter output directory, creating each level. Fallback to
+// %LOCALAPPDATA%\wiz3D\Shaders\<Game>\Hunter if the game folder refuses writes
+// (same policy as the layer's log OpenLog).
+bool BuildHunterDir(wchar_t* out, size_t cap)
+{
+    wchar_t game[MAX_PATH];
+    GameName(game, _countof(game));
+
+    wchar_t dir[MAX_PATH];
+    if (GameExeDir(dir, _countof(dir)))
+    {
+        wcscat_s(dir, L"wiz3D_Shaders");
+        CreateDirectoryW(dir, nullptr);
+        wcscat_s(dir, L"\\");
+        wcscat_s(dir, game);
+        if (CreateDirectoryW(dir, nullptr) || GetLastError() == ERROR_ALREADY_EXISTS)
+        {
+            wcscat_s(dir, L"\\Hunter");
+            if (CreateDirectoryW(dir, nullptr) || GetLastError() == ERROR_ALREADY_EXISTS)
+            {
+                if (wcslen(dir) + 1 <= cap) { wcscpy_s(out, cap, dir); return true; }
+            }
+        }
+    }
+
+    // Fallback: LOCALAPPDATA.
+    wchar_t local[MAX_PATH] = {};
+    if (!GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH)) return false;
+    wcscat_s(local, L"\\wiz3D");                        CreateDirectoryW(local, nullptr);
+    wcscat_s(local, L"\\Shaders");                      CreateDirectoryW(local, nullptr);
+    wcscat_s(local, L"\\"); wcscat_s(local, game);      CreateDirectoryW(local, nullptr);
+    wcscat_s(local, L"\\Hunter");                       CreateDirectoryW(local, nullptr);
+    if (wcslen(local) + 1 > cap) return false;
+    wcscpy_s(out, cap, local);
+    return true;
+}
+
+// Locate spirv-dis.exe. Tries %VULKAN_SDK%\Bin\ then PATH. Returns false if
+// neither is accessible. The caller writes a "disassembly unavailable" note
+// to the capture report when this fails.
+bool FindSpirvDis(wchar_t* out, size_t cap)
+{
+    wchar_t sdk[MAX_PATH] = {};
+    if (GetEnvironmentVariableW(L"VULKAN_SDK", sdk, MAX_PATH))
+    {
+        wchar_t p[MAX_PATH];
+        _snwprintf_s(p, _countof(p), _TRUNCATE, L"%s\\Bin\\spirv-dis.exe", sdk);
+        if (GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES)
+        { if (wcslen(p) + 1 <= cap) { wcscpy_s(out, cap, p); return true; } }
+    }
+    // PATH search via SearchPath — returns needed length on short buffer.
+    DWORD n = SearchPathW(nullptr, L"spirv-dis.exe", nullptr, (DWORD)cap, out, nullptr);
+    return n != 0 && n < cap;
+}
+
+// Shell out to spirv-dis.exe to produce a text disassembly of the .spv file.
+// Appends stdout to the already-open capture report. Returns true on success.
+bool AppendSpirvDisassembly(FILE* fp, const wchar_t* spirvDis, const wchar_t* spvPath)
+{
+    SECURITY_ATTRIBUTES sa = { sizeof(sa), nullptr, TRUE };
+    HANDLE readEnd = nullptr, writeEnd = nullptr;
+    if (!CreatePipe(&readEnd, &writeEnd, &sa, 0)) return false;
+    SetHandleInformation(readEnd, HANDLE_FLAG_INHERIT, 0);
+
+    wchar_t cmd[MAX_PATH * 3];
+    _snwprintf_s(cmd, _countof(cmd), _TRUNCATE, L"\"%s\" --raw-id \"%s\"", spirvDis, spvPath);
+
+    STARTUPINFOW si = {}; si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = writeEnd;
+    si.hStdError = writeEnd;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+
+    PROCESS_INFORMATION pi = {};
+    const BOOL ok = CreateProcessW(nullptr, cmd, nullptr, nullptr, TRUE,
+                                   CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+    CloseHandle(writeEnd);
+    if (!ok) { CloseHandle(readEnd); return false; }
+
+    char buf[4096];
+    DWORD got = 0;
+    while (ReadFile(readEnd, buf, sizeof(buf), &got, nullptr) && got)
+        fwrite(buf, 1, got, fp);
+    CloseHandle(readEnd);
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;
+}
+
+}  // anon namespace
+
+void HunterOnCapture()
+{
+    if (!PathIsOn()) { HLog("[hunt-vk] capture: hunt mode is off (Numpad 0 to enter)\n"); return; }
+
+    CrcStageKey hidden;
+    std::shared_ptr<std::vector<uint8_t>> spirv;
+    uint32_t drawsSeen = 0;
+    {
+        std::lock_guard<std::mutex> g(s_lock);
+        // Auto-pick first cycle entry if nothing is hunted yet (mirrors DX9/DX11).
+        CrcStageKey cur = s_hidden.load(std::memory_order_relaxed);
+        if (!cur && !s_cycle.empty())
+        {
+            s_cycleIdx = 0;
+            cur = s_cycle[0];
+            s_hidden.store(cur, std::memory_order_release);
+        }
+        hidden = cur;
+        if (!hidden) { HLog("[hunt-vk] capture: nothing hidden and no draws seen yet\n"); return; }
+        const uint32_t crc = (uint32_t)(hidden >> 1);
+        auto it = s_spirvByCrc.find(crc);
+        if (it != s_spirvByCrc.end()) spirv = it->second;
+        auto dit = s_drawCountForFrame.find(hidden);
+        if (dit != s_drawCountForFrame.end()) drawsSeen = dit->second;
+    }
+
+    const uint32_t crc   = (uint32_t)(hidden >> 1);
+    const HuntStage stg  = (HuntStage)(hidden & 1);
+    const wchar_t* stgW  = (stg == HuntStage::VS ? L"VS" : L"FS");
+    const char*    stgA  = (stg == HuntStage::VS ? "VS" : "FS");
+
+    wchar_t dir[MAX_PATH];
+    if (!BuildHunterDir(dir, _countof(dir)))
+    {
+        HLog("[hunt-vk] capture: no writable Hunter directory (neither game folder nor %%LOCALAPPDATA%%)\n");
+        return;
+    }
+
+    SYSTEMTIME now; GetLocalTime(&now);
+    wchar_t spvPath[MAX_PATH], txtPath[MAX_PATH];
+    _snwprintf_s(spvPath, _countof(spvPath), _TRUNCATE,
+                 L"%s\\0x%08X_%s_%04u%02u%02u_%02u%02u%02u.spv",
+                 dir, crc, stgW,
+                 now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
+    _snwprintf_s(txtPath, _countof(txtPath), _TRUNCATE,
+                 L"%s\\0x%08X_%s_%04u%02u%02u_%02u%02u%02u.txt",
+                 dir, crc, stgW,
+                 now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
+
+    // Write raw SPIR-V (if we have it).
+    bool spvWritten = false;
+    if (spirv && !spirv->empty())
+    {
+        FILE* bp = _wfopen(spvPath, L"wb");
+        if (bp)
+        {
+            fwrite(spirv->data(), 1, spirv->size(), bp);
+            fclose(bp);
+            spvWritten = true;
+        }
+    }
+
+    // Write human-readable report.
+    FILE* fp = _wfopen(txtPath, L"w");
+    if (!fp) { HLog("[hunt-vk] capture: fopen .txt failed\n"); return; }
+
+    fprintf(fp, "Shader CRC:   0x%08X\n", crc);
+    fprintf(fp, "Stage:        %s\n", stgA);
+    fprintf(fp, "Draws seen:   %u (this frame)\n", drawsSeen);
+    fprintf(fp, "API:          Vulkan (SPIR-V)\n");
+    if (spvWritten) fprintf(fp, "SPIR-V file:  %ls\n\n", PathFindFileNameW(spvPath));
+    else           fprintf(fp, "SPIR-V file:  <not retained -- module exceeded 4 MiB size guard>\n\n");
+
+    if (spvWritten)
+    {
+        wchar_t disPath[MAX_PATH];
+        if (FindSpirvDis(disPath, _countof(disPath)))
+        {
+            fprintf(fp, "---- spirv-dis disassembly ----\n");
+            fflush(fp);
+            if (!AppendSpirvDisassembly(fp, disPath, spvPath))
+                fprintf(fp, "(spirv-dis.exe launch failed; the .spv file is next to this report)\n");
+            fprintf(fp, "\n");
+        }
+        else
+        {
+            fprintf(fp, "spirv-dis.exe not found (set %%VULKAN_SDK%% or add it to PATH).\n");
+            fprintf(fp, "The raw SPIR-V is in the .spv file next to this report; feed it to\n");
+            fprintf(fp, "spirv-dis / spirv-cross / your SPIR-V tool of choice.\n\n");
+        }
+    }
+
+    // Authoring skeleton. The Vulkan primitive schema doesn't exist yet
+    // (Stage 5 / 0.6.0+) -- when it does, this is where the <ShaderPatch>
+    // skeleton will land. For now, note the CRC + stage so the author can
+    // write a profile entry by hand once the schema is in.
+    fprintf(fp, "---- Authoring skeleton (Vulkan primitives land in 0.6.0+) ----\n");
+    fprintf(fp, "  <!-- When wiz3D ships <ShaderPatch> for Vulkan, you'll be able to say: -->\n");
+    fprintf(fp, "  <!-- <ShaderPatch CRC=\"0x%08X\" Stage=\"%s\"><SkipStereo/></ShaderPatch> -->\n", crc, stgA);
+    fprintf(fp, "\n");
+    fprintf(fp, "  CRC   = 0x%08X\n", crc);
+    fprintf(fp, "  Stage = %s  (VS = vertex, FS = fragment)\n", stgA);
+
+    fclose(fp);
+
+    HLog("[hunt-vk] captured CRC=0x%08X stage=%s to %ls\n", crc, stgA, txtPath);
+
+    // Save-toast: brief leaf-name hint in the OSD strip.
+    const wchar_t* leafW = PathFindFileNameW(txtPath);
+    char leafA[128] = {};
+    WideCharToMultiByte(CP_ACP, 0, leafW, -1, leafA, (int)sizeof(leafA) - 1, nullptr, nullptr);
+    std::lock_guard<std::mutex> g(s_lock);
+    s_flashDeadline = (uint64_t)GetTickCount64() + 2500;
+    strncpy_s(s_flashLeaf, leafA, _TRUNCATE);
 }
 
 void HunterOnToggleGranularity()

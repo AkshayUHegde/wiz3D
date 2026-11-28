@@ -253,9 +253,10 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_CreateInstance(
         gInfo.HuntPrevHandler               = &HunterOnCyclePrev;
         gInfo.HuntNextHandler               = &HunterOnCycleNext;
         gInfo.HuntToggleGranularityHandler  = &HunterOnToggleGranularity;
-        // Stage-2 handlers (capture + mono-force) land in 0.5.0 when Vulkan's
-        // SPIR-V capture dump + <Mono> primitive schema exist. Leaving
-        // HuntCaptureHandler / HuntMonoCurrentHandler null is a silent no-op.
+        gInfo.HuntCaptureHandler            = &HunterOnCapture;
+        // HuntMonoCurrentHandler stays null pending a Vulkan <Mono> primitive
+        // schema (Stage 5 / 0.6.0+). Numpad 4 is a silent no-op on Vulkan
+        // for now; Numpad 3 still captures the SPIR-V + CRC for authoring.
     }
     // pinLayer / VKPinLayer: hosts that destroy their instance between boots would unload the layer under its own
     // threads; it stays loaded for the process's life.

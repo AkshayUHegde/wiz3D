@@ -8,6 +8,7 @@
 
 #include "Layer.h"
 #include "FamilyVK.h"
+#include "ShaderHunterVK.h"
 #include "../S3DAPI/GlobalData.h"
 #include <stdio.h>
 #include <spirv/unified1/spirv.hpp11>
@@ -110,6 +111,12 @@ static VkResult CreateShaderModuleImpl(
     if (!d) return VK_ERROR_DEVICE_LOST;
     if (!d->stereoEnabled || !pCreateInfo->pCode || pCreateInfo->codeSize < 20)
         return d->CreateShaderModule(device, pCreateInfo, pAllocator, pShaderModule);
+
+    // 0.4.4 ShaderHunterVK Stage 2: retain the game's raw SPIR-V (pre-patch)
+    // keyed on CRC32 so Numpad 3 can dump it to disk. First-seen wins,
+    // content-addressed. Size-guard lives inside HunterNoteSpirv.
+    HunterNoteSpirv(Crc32(pCreateInfo->pCode, pCreateInfo->codeSize),
+                    pCreateInfo->pCode, (uint32_t)pCreateInfo->codeSize);
 
     const size_t words = pCreateInfo->codeSize / 4;
     // Matrices whose stride is not 16 are invisible to the register scan, so

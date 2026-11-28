@@ -28,11 +28,22 @@ enum class HuntStage : uint8_t { VS = 0, FS = 1, _Count };
 // Fast-path gate used by hot callers. One relaxed atomic load — no lock.
 bool HunterIsActive();
 
-// Record a newly created shader module so GetState / future capture can recover
-// its bytecode by CRC. Called from Pipelines.cpp at vkCreateShaderModule.
-// bytecode is retained by shared_ptr so the Stage-2 capture path can
-// disassemble without re-reading from the game.
-void HunterNoteCreated(uint32_t crc, HuntStage stage, const void* spirv, uint32_t sizeBytes);
+// Record a newly created shader module so the Numpad 3 capture path can
+// recover its SPIR-V by CRC. Called from Pipelines.cpp at the top of
+// vkCreateShaderModule with the raw (unpatched) bytes. Stage is unknown at
+// module creation; the capture path derives it from the Hunter's hidden-key
+// stage field (set at NoteDraw time by CmdBindPipeline / CmdDraw*).
+// bytecode is retained by shared_ptr with a 4 MiB size guard so RT-heavy
+// UE5-style modules don't bloat Hunter state.
+void HunterNoteSpirv(uint32_t crc, const void* spirv, uint32_t sizeBytes);
+
+// Numpad 3: capture the currently hunted shader to
+//   wiz3D_Logs/Shaders/Hunter/<CRC>_<stage>_<ts>.{spv,txt}
+// .spv is the raw bytes; .txt is a human-readable report with the CRC,
+// disassembly via spirv-dis (if available), and an authoring skeleton.
+// If no CRC is hunted but the cycle isn't empty, auto-picks the first one
+// (mirrors DX9/DX11 convenience).
+void HunterOnCapture();
 
 // Record that a draw used these two bound shaders (0 = stage unbound).
 // Called at every CmdDraw* variant with the (vsCrc, fsCrc) stashed on the
