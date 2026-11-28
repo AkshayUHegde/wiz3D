@@ -279,9 +279,13 @@ std::mutex& StateMu()
     return m;
 }
 
-std::unordered_map<VkSwapchainKHR, PerSwapchainState>& StateMap()
+// Key is the caller's chosen unique identity (VkSwapchainKHR from Composite,
+// SwapchainInfo pointer from Weave). Values compare by the opaque handle;
+// both callers hand us the same value across the pair of calls that need
+// to share state, so pointer vs handle identity doesn't matter here.
+std::unordered_map<const void*, PerSwapchainState>& StateMap()
 {
-    static std::unordered_map<VkSwapchainKHR, PerSwapchainState> m;
+    static std::unordered_map<const void*, PerSwapchainState> m;
     return m;
 }
 
@@ -297,14 +301,14 @@ bool AutoFocusOrLaserSightWanted()
 
 } // namespace
 
-void AutoFocusRecordCopy(DeviceData* d, VkSwapchainKHR sc, SwapchainInfo& scInfo, VkCommandBuffer cb,
+void AutoFocusRecordCopy(DeviceData* d, const void* scKey, SwapchainInfo& scInfo, VkCommandBuffer cb,
                         VkImage leftImg, VkImage rightImg, uint32_t imageIdx)
 {
     if (!AutoFocusOrLaserSightWanted()) return;
     PerSwapchainState* s = nullptr;
     {
         std::lock_guard<std::mutex> g(StateMu());
-        s = &StateMap()[sc];
+        s = &StateMap()[scKey];
     }
     if (!s->initTried)
     {
@@ -316,13 +320,13 @@ void AutoFocusRecordCopy(DeviceData* d, VkSwapchainKHR sc, SwapchainInfo& scInfo
     s->finder.RecordCopy(cb, leftImg, rightImg, imageIdx);
 }
 
-void AutoFocusKick(VkSwapchainKHR sc, uint32_t imageIdx)
+void AutoFocusKick(const void* scKey, uint32_t imageIdx)
 {
     if (!AutoFocusOrLaserSightWanted()) return;
     PerSwapchainState* s = nullptr;
     {
         std::lock_guard<std::mutex> g(StateMu());
-        auto it = StateMap().find(sc);
+        auto it = StateMap().find(scKey);
         if (it == StateMap().end()) return;
         s = &it->second;
     }
@@ -356,10 +360,10 @@ void AutoFocusKick(VkSwapchainKHR sc, uint32_t imageIdx)
     ++s->shiftFrame;
 }
 
-void AutoFocusDestroySwapchain(VkSwapchainKHR sc)
+void AutoFocusDestroySwapchain(const void* scKey)
 {
     std::lock_guard<std::mutex> g(StateMu());
-    auto it = StateMap().find(sc);
+    auto it = StateMap().find(scKey);
     if (it == StateMap().end()) return;
     it->second.finder.ClearVK();
     StateMap().erase(it);

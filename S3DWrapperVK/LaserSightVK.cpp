@@ -35,6 +35,7 @@ struct LaserSightPush
     uint32_t armThick;
     uint32_t centreGap;
     uint32_t centreDot;
+    uint32_t bgrSwap;    // 1 if dst view is B8G8R8A8_* (storage-image channel reorder)
 };
 static_assert(sizeof(LaserSightPush) <= 128, "laser-sight push constants must fit the Vulkan 128-byte minimum");
 
@@ -138,7 +139,7 @@ bool EnsureReady(DeviceData* d)
 // Public API. Caller guarantees dst in TRANSFER_DST_OPTIMAL before + restores it after.
 // We transition dst GENERAL -> TRANSFER_DST at the end so OSD (which runs after) sees
 // the expected layout.
-void LaserSightDraw(DeviceData* d, VkCommandBuffer cb, VkImage dst, uint32_t w, uint32_t h, uint32_t outputMode)
+void LaserSightDraw(DeviceData* d, VkCommandBuffer cb, VkImage dst, uint32_t w, uint32_t h, uint32_t outputMode, VkFormat dstFormat)
 {
     if (!gInfo.Input.LaserSightEnable || !w || !h) return;
     if (!EnsureReady(d)) return;
@@ -166,10 +167,22 @@ void LaserSightDraw(DeviceData* d, VkCommandBuffer cb, VkImage dst, uint32_t w, 
     VkImageViewCreateInfo ivci = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
     ivci.image = dst;
     ivci.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    // Match the swapchain format expected by storage-image writes. R8G8B8A8_UNORM
-    // is the widest swapchain compatibility; the layer's VK_IMAGE_USAGE_STORAGE_BIT
-    // expectation was already set by CompositeCompute for the main composite path.
-    ivci.format = VK_FORMAT_R8G8B8A8_UNORM;
+    // Match the swapchain's actual format. Hardcoding R8G8B8A8_UNORM was wrong
+    // because the common desktop swapchain format is B8G8R8A8_UNORM (fmt=44).
+    // Storage-image writes require the view format to match the image's, and
+    // the colour channel ordering has to match too so the crosshair's green
+    // actually comes out green (not red).
+    // Strip _SRGB like Katanga does: the storage-image rgba8 declaration in
+    // laser_sight.comp expects a UNORM view, not sRGB -- the gamma correction
+    // already happened on the game's side.
+    VkFormat viewFmt = dstFormat;
+    switch (viewFmt)
+    {
+    case VK_FORMAT_R8G8B8A8_SRGB:  viewFmt = VK_FORMAT_R8G8B8A8_UNORM; break;
+    case VK_FORMAT_B8G8R8A8_SRGB:  viewFmt = VK_FORMAT_B8G8R8A8_UNORM; break;
+    default: break;
+    }
+    ivci.format = viewFmt;
     ivci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
     if (d->CreateImageView(d->device, &ivci, nullptr, &view) != VK_SUCCESS) return;
 
@@ -205,6 +218,7 @@ void LaserSightDraw(DeviceData* d, VkCommandBuffer cb, VkImage dst, uint32_t w, 
     push.armThick  = 2;
     push.centreGap = 3;
     push.centreDot = 1;
+    push.bgrSwap   = (viewFmt == VK_FORMAT_B8G8R8A8_UNORM) ? 1u : 0u;
     d->CmdPushConstants(cb, s.pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
 
     const uint32_t gx = (w + 7u) / 8u;

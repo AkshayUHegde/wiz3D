@@ -392,6 +392,15 @@ bool WeaveFrame(DeviceData* d, SwapchainInfo& sc, VkQueue queue, uint32_t idx, V
         Barrier(sib, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT),
     };
     d->CmdPipelineBarrier(cbA, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, fg ? 2 : 3, pre);
+    // 0.4.4: AutoFocus + LaserSight (via the shared ShiftFinder) also kick on
+    // the SR Weave rail. img + sib are in TRANSFER_SRC right now; Kick runs
+    // the correlator on the PREVIOUS frame's staging buffer (fence-safe --
+    // this image's previous use completed by sc.fences[idx] waited at stage
+    // A's start), then RecordCopy overwrites stagingBuf[idx] for next frame.
+    // SwapchainInfo pointer as the opaque key (see AutoFocusVK's StateMap).
+    const void* afKey = (const void*)&sc;
+    AutoFocusKick(afKey, idx);
+    AutoFocusRecordCopy(d, afKey, sc, cbA, img, sib, idx);
     ScreenshotCopy(d, cbA, img, (!fg && gInfo.Input.StereoActive) ? sib : VK_NULL_HANDLE, sc.ci.imageFormat, (uint32_t)W, (uint32_t)H, fg);
     VkImageBlit blit = {};
     blit.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
@@ -520,6 +529,10 @@ bool WeaveFrame(DeviceData* d, SwapchainInfo& sc, VkQueue queue, uint32_t idx, V
     copy.dstSubresource = copy.srcSubresource;
     copy.extent = { (uint32_t)W, (uint32_t)H, 1 };
     d->CmdCopyImage(cbB, s.vkOut, VK_IMAGE_LAYOUT_GENERAL, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+    // 0.4.4: LaserSight overlay on the SR-weaved image, same post-composite
+    // placement as the non-Weave main path. Compute dispatch; gated on
+    // gInfo.Input.LaserSightEnable.
+    LaserSightDraw(d, cbB, img, (uint32_t)W, (uint32_t)H, (uint32_t)gInfo.OutputMode, sc.ci.imageFormat);
     if (graphics) OsdDraw(d, cbB, img, sc.ci.imageFormat, (uint32_t)W, (uint32_t)H);
     VkImageMemoryBarrier post = Barrier(img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_TRANSFER_WRITE_BIT, 0);
     d->CmdPipelineBarrier(cbB, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &post);

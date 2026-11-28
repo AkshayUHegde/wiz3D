@@ -1063,10 +1063,10 @@ void ThreeDVisionShutdown(DeviceData* d);
 // the ShiftFinder base in S3DAPI/ImageProcessing) runs the SSE NCC correlator
 // on next-frame readback and feeds UpdateZPS back into
 // gInfo.Input.GetActivePreset()->One_div_ZPS when AutoFocusEnable is on.
-void AutoFocusRecordCopy(DeviceData* d, VkSwapchainKHR sc, SwapchainInfo& scInfo, VkCommandBuffer cb,
+void AutoFocusRecordCopy(DeviceData* d, const void* scKey, SwapchainInfo& scInfo, VkCommandBuffer cb,
                          VkImage leftImg, VkImage rightImg, uint32_t imageIdx);
-void AutoFocusKick(VkSwapchainKHR sc, uint32_t imageIdx);
-void AutoFocusDestroySwapchain(VkSwapchainKHR sc);
+void AutoFocusKick(const void* scKey, uint32_t imageIdx);
+void AutoFocusDestroySwapchain(const void* scKey);
 void AutoFocusDestroyAll();
 
 // Laser-sight overlay (LaserSightVK.cpp): procedural crosshair compute
@@ -1074,7 +1074,7 @@ void AutoFocusDestroyAll();
 // dst must be in TRANSFER_DST_OPTIMAL before + ends in TRANSFER_DST_OPTIMAL
 // so OSD (which also expects TRANSFER_DST) and the final PRESENT_SRC_KHR
 // transition both see the right layout.
-void LaserSightDraw(DeviceData* d, VkCommandBuffer cb, VkImage dst, uint32_t w, uint32_t h, uint32_t outputMode);
+void LaserSightDraw(DeviceData* d, VkCommandBuffer cb, VkImage dst, uint32_t w, uint32_t h, uint32_t outputMode, VkFormat dstFormat);
 void LaserSightDestroy(DeviceData* d);
 
 // Katanga output through a VK->D3D11 KMT-shared SBS texture (KatangaVK.cpp).

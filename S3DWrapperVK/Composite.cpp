@@ -100,7 +100,7 @@ static VKAPI_ATTR void VKAPI_CALL Hook_DestroySwapchainKHR(VkDevice device, VkSw
         d->DeviceWaitIdle(device);
         for (VkImage s : siblings) d->DestroyImage(device, s, nullptr);
         for (VkDeviceMemory m : mems) d->FreeMemory(device, m, nullptr);
-        AutoFocusDestroySwapchain(sc);
+        AutoFocusDestroySwapchain((const void*)sc);
         gKbdHook.clear();
     }
     d->DestroySwapchainKHR(device, sc, pAllocator);
@@ -384,7 +384,7 @@ void CompositePresent(DeviceData* d, VkQueue queue, VkPresentInfoKHR* info, std:
         // CmdCopyImageToBuffer that overwrites stagingBuf[idx]; the GPU
         // overwrite happens after QueueSubmit, never racing the read.
         // Mirrors the DX11 SwapChain11Proxy::Present ordering at lines 741 - 779.
-        const VkSwapchainKHR scKey = info->pSwapchains[i];
+        const void* scKey = (const void*)info->pSwapchains[i];
         AutoFocusKick(scKey, idx);
         AutoFocusRecordCopy(d, scKey, sc, cb, leftSrc, rightSrc, idx);
 
@@ -432,7 +432,7 @@ void CompositePresent(DeviceData* d, VkQueue queue, VkPresentInfoKHR* info, std:
         // which is what OsdDrawCompute expects both before and after.
         // Laser-sight runs BEFORE OSD so the OSD's status strip overlays the crosshair,
         // not the other way around.
-        LaserSightDraw(d, cb, img, (uint32_t)w, (uint32_t)h, (uint32_t)gInfo.OutputMode);
+        LaserSightDraw(d, cb, img, (uint32_t)w, (uint32_t)h, (uint32_t)gInfo.OutputMode, sc.ci.imageFormat);
         OsdDrawCompute(d, cb, img, sc.ci.imageFormat, (uint32_t)w, (uint32_t)h);
 
         VkImageMemoryBarrier post[2] = {
