@@ -373,26 +373,91 @@ static VKAPI_ATTR void VKAPI_CALL Hook_DestroyImage(VkDevice device, VkImage ima
 // accumulate 1k-2k mirrors; "game textures + full mirror" eventually exceeds device
 // memory and vkAllocateMemory starts refusing, culminating in VK_ERROR_DEVICE_LOST.
 // Cap total mirror memory so further images stay mono instead of letting the device die.
-// Config: VKMirrorVramCapMB (0 = auto = 50% of DEVICE_LOCAL heap, reserving the rest for
-// game textures + swapchain + driver overhead). Per-game override via the profile.
-static int MirrorCapMB(DeviceData* d)
-{
-    const int configCap = Vk().VKMirrorVramCapMB;
-    if (configCap > 0) return configCap;
+//
+// Two policies, picked by VKMirrorVramCapMB:
+//   > 0  -- hard cap in MB (per-game override).
+//   = 0  -- auto. With VK_EXT_memory_budget (enabled by the layer when the device
+//           supports it, see Hook_CreateDevice), query real free VRAM every alloc
+//           and refuse new mirrors below a 512 MB safety floor. Without the extension,
+//           fall back to a static 50% of the largest DEVICE_LOCAL heap.
 
-    // Auto: 50% of the largest DEVICE_LOCAL heap. Doesn't query free VRAM (we didn't
-    // enable VK_EXT_memory_budget), but heap size is universally available.
+// Reserved free-VRAM headroom (bytes) kept for game textures + swapchain + driver
+// scratch. Dropping below this triggers the mirror cap when VK_EXT_memory_budget
+// is available. Chosen so a 1 s cloud-of-small-uploads burst can't push us past
+// VK_ERROR_DEVICE_LOST between checks.
+constexpr VkDeviceSize kBudgetFloorBytes = 512ull * 1024ull * 1024ull;
+
+// Largest DEVICE_LOCAL heap index + its size; cached per-device the first call.
+struct HeapInfo { uint32_t index; VkDeviceSize size; };
+static HeapInfo PrimaryDeviceHeap(DeviceData* d)
+{
     VkPhysicalDeviceMemoryProperties mp = {};
     d->inst->GetPhysicalDeviceMemoryProperties(d->physDev, &mp);
-    VkDeviceSize deviceHeap = 0;
+    HeapInfo h = { 0, 0 };
     for (uint32_t i = 0; i < mp.memoryHeapCount; ++i)
-        if ((mp.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) &&
-            mp.memoryHeaps[i].size > deviceHeap)
-            deviceHeap = mp.memoryHeaps[i].size;
-    const long long heapMB = (long long)(deviceHeap / (1024ull * 1024ull));
+        if ((mp.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && mp.memoryHeaps[i].size > h.size)
+            { h.index = i; h.size = mp.memoryHeaps[i].size; }
+    return h;
+}
+
+static int StaticHeapCapMB(DeviceData* d)
+{
+    const VkDeviceSize heap = PrimaryDeviceHeap(d).size;
+    const long long heapMB = (long long)(heap / (1024ull * 1024ull));
     long long cap = heapMB / 2;
-    if (cap < 512) cap = 512;         // never less than 0.5 GB; stereo barely functions below
+    if (cap < 512) cap = 512;    // never less than 0.5 GB; stereo barely functions below
     return (int)cap;
+}
+
+// Returns true if the next-sized mirror alloc fits under the budget-floor rule
+// (VK_EXT_memory_budget) OR the static-heap cap (fallback). `*reasonOut` is set
+// to a one-shot log string explaining the refusal when returning false.
+static bool MirrorAllocFitsBudget(DeviceData* d, VkDeviceSize nextSize, const char** reasonOut)
+{
+    // Per-game hard cap always wins.
+    const int configCap = Vk().VKMirrorVramCapMB;
+    if (configCap > 0)
+    {
+        const long long used = d->perf.vramAdded.load(std::memory_order_relaxed) / (1024 * 1024);
+        const long long next = (long long)(nextSize / (1024 * 1024));
+        if (used + next > configCap)
+        {
+            *reasonOut = "profile VKMirrorVramCapMB";
+            return false;
+        }
+        return true;
+    }
+
+    // Dynamic path: VK_EXT_memory_budget via GetPhysicalDeviceMemoryProperties2.
+    // Measures real free VRAM as (budget - usage) on the primary DEVICE_LOCAL heap.
+    if (d->memoryBudget && d->inst->GetPhysicalDeviceMemoryProperties2)
+    {
+        VkPhysicalDeviceMemoryBudgetPropertiesEXT budget = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT };
+        VkPhysicalDeviceMemoryProperties2 mp2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, &budget };
+        d->inst->GetPhysicalDeviceMemoryProperties2(d->physDev, &mp2);
+        const uint32_t heapIdx = PrimaryDeviceHeap(d).index;
+        const VkDeviceSize b = budget.heapBudget[heapIdx];
+        const VkDeviceSize u = budget.heapUsage[heapIdx];
+        const VkDeviceSize free_ = (b > u) ? (b - u) : 0;
+        if (free_ < nextSize + kBudgetFloorBytes)
+        {
+            *reasonOut = "VK_EXT_memory_budget: free VRAM below 512 MB floor";
+            return false;
+        }
+        return true;
+    }
+
+    // Fallback: static 50% of the primary heap.
+    static int s_staticCapMB = 0;
+    if (s_staticCapMB == 0) s_staticCapMB = StaticHeapCapMB(d);
+    const long long used = d->perf.vramAdded.load(std::memory_order_relaxed) / (1024 * 1024);
+    const long long next = (long long)(nextSize / (1024 * 1024));
+    if (used + next > s_staticCapMB)
+    {
+        *reasonOut = "static 50% heap fallback (no VK_EXT_memory_budget)";
+        return false;
+    }
+    return true;
 }
 
 // The right eye's copy of a game allocation: same size and type (and, for buffer twins, allocate
@@ -401,19 +466,15 @@ VkDeviceMemory EnsureMirror(DeviceData* d, MemoryInfo& mi)
 {
     if (mi.mirror) return mi.mirror;
 
-    // VRAM-aware cap: refuse further mirrors once cumulative mirror memory hits the cap.
-    // Downstream BindSibling then falls through to the mono path for the sibling, exactly
-    // the same visual result as VKSiblingBudget hitting its count cap.
-    static int s_capMB = 0;
-    if (s_capMB == 0) s_capMB = MirrorCapMB(d);
-    const long long usedMB = d->perf.vramAdded.load(std::memory_order_relaxed) / (1024 * 1024);
-    const long long nextMB = (long long)(mi.size / (1024 * 1024));
-    if (usedMB + nextMB > s_capMB)
+    const char* reason = nullptr;
+    if (!MirrorAllocFitsBudget(d, mi.size, &reason))
     {
         static std::atomic<bool> warned{false};
         if (!warned.exchange(true, std::memory_order_relaxed))
-            Log("[mirror] VRAM cap %d MB reached (%lld MB mirrored, next alloc %lld MB); further images stay mono. Override with <VKMirrorVramCapMB Value=\"N\"/> in the game profile.\n",
-                s_capMB, usedMB, nextMB);
+            Log("[mirror] VRAM budget exhausted (%s, mirrored so far %lld MB, next alloc %llu MB); further images stay mono. Override with <VKMirrorVramCapMB Value=\"N\"/> in the game profile.\n",
+                reason ? reason : "unknown",
+                (long long)(d->perf.vramAdded.load(std::memory_order_relaxed) / (1024 * 1024)),
+                (unsigned long long)(mi.size / (1024 * 1024)));
         mi.mirror = VK_NULL_HANDLE;
         return VK_NULL_HANDLE;
     }

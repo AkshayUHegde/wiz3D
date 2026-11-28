@@ -41,6 +41,7 @@ namespace wiz3d { namespace vk {
     X(GetPhysicalDeviceQueueFamilyProperties)    \
     X(EnumerateDeviceExtensionProperties)        \
     X(GetPhysicalDeviceProperties2)              \
+    X(GetPhysicalDeviceMemoryProperties2)        \
     X(GetPhysicalDeviceFeatures2)                \
     X(CreateWin32SurfaceKHR)                     \
     X(CreateDevice)
@@ -766,6 +767,7 @@ struct DeviceData
     bool          externalMemoryWin32 = false;     // VK_KHR_external_memory_win32 enabled
     bool          externalSemaphoreWin32 = false;  // VK_KHR_external_semaphore_win32 enabled (VKWeaveGpuSync)
     bool          dedicatedImageAliasing = false;  // VK_NV_dedicated_allocation_image_aliasing enabled
+    bool          memoryBudget = false;            // VK_EXT_memory_budget enabled (issue #56: dynamic VRAM-aware mirror cap)
     WeaveDevice*  weave = nullptr;
 
     // Per-frame diagnostics

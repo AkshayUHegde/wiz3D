@@ -503,6 +503,18 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_CreateDevice(
     bool aliasing = false;
     for (const char* e : exts)
         if (strcmp(e, VK_NV_DEDICATED_ALLOCATION_IMAGE_ALIASING_EXTENSION_NAME) == 0) { aliasing = true; break; }
+
+    // VK_EXT_memory_budget: lets the layer query true free VRAM (not just heap size), driving
+    // a dynamic mirror cap in Resources.cpp. Add unconditionally when the physical device
+    // supports it -- harmless if the game doesn't use it elsewhere, and this layer is the
+    // only intended consumer. The query itself is available via GetPhysicalDeviceMemoryProperties2.
+    bool budget = false;
+    for (const char* e : exts) if (strcmp(e, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) == 0) { budget = true; break; }
+    if (!budget && DeviceExtensionAvailable(inst, physDev, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME))
+    {
+        exts.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+        budget = true;
+    }
     VkDeviceCreateInfo ci = *pCreateInfo;
     ci.enabledExtensionCount = (uint32_t)exts.size();
     ci.ppEnabledExtensionNames = exts.data();
@@ -558,6 +570,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_CreateDevice(
     d->externalMemoryWin32 = extMem;
     d->externalSemaphoreWin32 = extSem;
     d->dedicatedImageAliasing = aliasing;
+    d->memoryBudget = budget && inst->GetPhysicalDeviceMemoryProperties2 != nullptr;
     Log("vkCreateDevice: gpu='%s' driverApi=%u.%u.%u queues=%u extensions=%u (game %u)\n",
         d->props.deviceName, VK_VERSION_MAJOR(d->props.apiVersion), VK_VERSION_MINOR(d->props.apiVersion),
         VK_VERSION_PATCH(d->props.apiVersion), pCreateInfo->queueCreateInfoCount, ci.enabledExtensionCount, pCreateInfo->enabledExtensionCount);
