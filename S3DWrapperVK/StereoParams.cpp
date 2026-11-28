@@ -217,7 +217,12 @@ void StereoParamsUpdate(DeviceData* d)
     gKbdHook.m_Access.Leave();
     const CameraPreset* p = now.GetActivePreset();
     // DX11's StereoConvergence(): 1/One_div_ZPS at either sign, and 0 at 0, where the eye shift is 0 as well.
-    const float conv = (p && p->One_div_ZPS != 0.f) ? 1.f / p->One_div_ZPS : 0.f;
+    // Alt+Numpad +/- writes into gInfo.Input.ConvergenceShift (the "comfort offset" knob the OSD's
+    // "Conv" field already shows); add it to the effective convergence so VK honours the hotkey too.
+    // Matches the DX9 / DX11 semantics (additive shift on top of the preset's screen plane).
+    float conv = (p && p->One_div_ZPS != 0.f) ? 1.f / p->One_div_ZPS : 0.f;
+    conv += now.ConvergenceShift;
+    if (conv < 0.f) conv = 0.f;    // negative convergence would place the screen behind the eye
     // The shaders apply the forward shift per draw and the constants path corrects the inverses: both need the same
     // clip-space offset, so sep carries the projection's _11 (DX11's camXScale).
     const float p11 = d->cameraP11.load(std::memory_order_relaxed);

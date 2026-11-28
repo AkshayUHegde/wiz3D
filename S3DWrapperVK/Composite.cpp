@@ -410,7 +410,13 @@ void CompositePresent(DeviceData* d, VkQueue queue, VkPresentInfoKHR* info, std:
             blit.dstOffsets[1] = { w, h, 1 };
             d->CmdBlitImage(cb, right, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
         }
-        OsdDraw(d, cb, img, sc.ci.imageFormat, (uint32_t)w, (uint32_t)h);
+        // 0.4.4: full-compute OSD. OsdDrawCompute was previously the compute-only-queue
+        // fallback; promote it to the universal path so SBS, TAB, anaglyph, interleaved
+        // and checker (all compute-rail) and the fragment Half-SBS fallback all layer
+        // the status strip / FPS counter / hotkey card through the same shader. Simpler
+        // state transition rules too: the main path's dst is already in TRANSFER_DST,
+        // which is what OsdDrawCompute expects both before and after.
+        OsdDrawCompute(d, cb, img, sc.ci.imageFormat, (uint32_t)w, (uint32_t)h);
 
         VkImageMemoryBarrier post[2] = {
             ImageBarrier(img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_TRANSFER_WRITE_BIT, 0),
