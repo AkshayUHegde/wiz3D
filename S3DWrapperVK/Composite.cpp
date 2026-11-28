@@ -100,6 +100,7 @@ static VKAPI_ATTR void VKAPI_CALL Hook_DestroySwapchainKHR(VkDevice device, VkSw
         d->DeviceWaitIdle(device);
         for (VkImage s : siblings) d->DestroyImage(device, s, nullptr);
         for (VkDeviceMemory m : mems) d->FreeMemory(device, m, nullptr);
+        AutoFocusDestroySwapchain(sc);
         gKbdHook.clear();
     }
     d->DestroySwapchainKHR(device, sc, pAllocator);
@@ -373,6 +374,19 @@ void CompositePresent(DeviceData* d, VkQueue queue, VkPresentInfoKHR* info, std:
         // via a push constant, but the fragment fallback swaps at the C++ level.
         VkImage leftSrc  = sc.scratch;
         VkImage rightSrc = gInfo.Input.StereoActive ? sib : sc.scratch;
+
+        // 0.4.4 AutoFocus / LaserSight image correlator. img was already copied
+        // into sc.scratch above (left eye); sib still holds the right eye; both
+        // are in TRANSFER_SRC_OPTIMAL, so we feed the correlator with those.
+        // AutoFocusKick FIRST -- reads stagingBuf[idx] via GetRTData with the
+        // previous frame's data (sc.fences[idx] was just waited on at line 345,
+        // so that copy is complete). Then AutoFocusRecordCopy records a new
+        // CmdCopyImageToBuffer that overwrites stagingBuf[idx]; the GPU
+        // overwrite happens after QueueSubmit, never racing the read.
+        // Mirrors the DX11 SwapChain11Proxy::Present ordering at lines 741 - 779.
+        const VkSwapchainKHR scKey = info->pSwapchains[i];
+        AutoFocusKick(scKey, idx);
+        AutoFocusRecordCopy(d, scKey, sc, cb, leftSrc, rightSrc, idx);
 
         // Compute rail: Half/Full-SBS, Half/Full-TAB, Anaglyph, Row/Column Interleaved,
         // Checkerboard. Shader cases 1u/2u share the same Half-SBS pixel math (Full is a game-

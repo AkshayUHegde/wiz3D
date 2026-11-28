@@ -1058,6 +1058,17 @@ bool ThreeDVisionFrame(DeviceData* d, SwapchainInfo& sc, VkQueue queue, uint32_t
                        VkSemaphore* outDone);
 void ThreeDVisionShutdown(DeviceData* d);
 
+// AutoFocus / LaserSight image correlator (AutoFocusVK.cpp). Records a per-eye
+// ROI CmdCopyImageToBuffer in the main composite cb; a worker thread (owned by
+// the ShiftFinder base in S3DAPI/ImageProcessing) runs the SSE NCC correlator
+// on next-frame readback and feeds UpdateZPS back into
+// gInfo.Input.GetActivePreset()->One_div_ZPS when AutoFocusEnable is on.
+void AutoFocusRecordCopy(DeviceData* d, VkSwapchainKHR sc, SwapchainInfo& scInfo, VkCommandBuffer cb,
+                         VkImage leftImg, VkImage rightImg, uint32_t imageIdx);
+void AutoFocusKick(VkSwapchainKHR sc, uint32_t imageIdx);
+void AutoFocusDestroySwapchain(VkSwapchainKHR sc);
+void AutoFocusDestroyAll();
+
 // Laser-sight overlay (LaserSightVK.cpp): procedural crosshair compute
 // dispatch, gated on gInfo.Input.LaserSightEnable, hooked alongside OSD.
 // dst must be in TRANSFER_DST_OPTIMAL before + ends in TRANSFER_DST_OPTIMAL
