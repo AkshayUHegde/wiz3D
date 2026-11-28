@@ -1,6 +1,6 @@
 # ShaderHunter → Vulkan port plan
 
-**Status:** scoping doc, pre-implementation. Targeting 0.4.4+ / 0.5.0.
+**Status (2026-11-28):** Stages 1-4 shipped in 0.4.4 (commits df15d5d3 + ac2ccc27). Stage 5 (ShaderOverride loader) still blocks on the Vulkan primitive schema (0.6.0+).
 **Author:** Effie + Claude Opus 4.7
 **Based on:** `S3DWrapper9/ShaderHunter9.{h,cpp}` (DX9) and `S3DWrapper10/ShaderHunter.{h,cpp}` (DX10/11 shared), plus `docs/SHADER_HUNTER_DESIGN.md`.
 **Headline:** most of the mechanism is already there — the Vulkan layer already hashes every `VkShaderModule`, already dumps SPIR-V, already pins `(vsCrc, fsCrc, csCrc)` into each `PipelineInfo` at `CreateGraphicsPipelines` / `CreateComputePipelines`, and already hooks every `CmdDraw*` variant. The ShaderHunterVK module is mostly a thin front-end on top.
