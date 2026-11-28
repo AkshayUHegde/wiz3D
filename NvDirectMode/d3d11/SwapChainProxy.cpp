@@ -4,6 +4,7 @@
 #include "eye_state.h"
 #include "log.h"
 #include "../anaglyph_matrices.h"
+#include "../../Shared/ZondisionCore.h"   // Zondision glasses-free SBS display rail (OutputMode=13)
 
 // SR-Lib — static library wrapping the Simulated Reality SDK.
 // All SR import libs are merged into SR-mt[d].lib; the final DLL must
@@ -622,6 +623,10 @@ HRESULT STDMETHODCALLTYPE SwapChainProxy::Present(UINT SyncInterval, UINT Flags)
 {
     NVDM_TRACE_FIRST_N(4, "  SwapChainProxy::Present(SyncInterval=%u, Flags=0x%X)\n", SyncInterval, Flags);
     HeartbeatDrawCount();
+    // Zondision tick: when OutputMode=13, keep the SDK session's 3D state in
+    // sync. NvDirectMode is always in stereo-on intent (same reasoning as OGL
+    // QB: picking OUTMODE_ZONDISION is itself the user's "3D on" request).
+    wiz3d::ZondisionCore_Tick((unsigned)NvDM_OutputMode(), /*stereoActive*/ true);
     CaptureAndPresentBlit();
     return m_real->Present(SyncInterval, Flags);
 }
@@ -632,6 +637,7 @@ HRESULT STDMETHODCALLTYPE SwapChainProxy::Present1(UINT SyncInterval, UINT Flags
     NVDM_TRACE_FIRST_N(4, "  SwapChainProxy::Present1(SyncInterval=%u, Flags=0x%X)\n", SyncInterval, Flags);
     if (!m_real1) return E_NOINTERFACE;
     HeartbeatDrawCount();
+    wiz3d::ZondisionCore_Tick((unsigned)NvDM_OutputMode(), /*stereoActive*/ true);
     CaptureAndPresentBlit();
     return m_real1->Present1(SyncInterval, Flags, pPresentParameters);
 }

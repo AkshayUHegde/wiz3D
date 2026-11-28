@@ -33,6 +33,7 @@
 #include "..\Shared\OutputModeNames.h"       // ResolveOutputModeName (unified naming)
 #include "..\Shared\KatangaProducer.h"       // Katanga shared-texture producer (OutputMode=Katanga)
 #include "..\Shared\NV3DOutput.h"            // NV3D-Lib shutter-glass output (OutputMode=3DVisionGlasses)
+#include "..\Shared\ZondisionCore.h"        // Zondision glasses-free SBS display rail (OutputMode=Zondision)
 #include "..\Shared\DpiAwareness.h"          // process DPI awareness (per-monitor-V2)
 #include <new>
 #include <stdio.h>
@@ -1449,6 +1450,12 @@ static HRESULT STDMETHODCALLTYPE HookedPresent(IDXGISwapChain* pSC, UINT SyncInt
                   s_nHeartbeat, pSC, (int)g_bStereoActive, g_pDevice11);
         WriteLog(buf);
     }
+
+    // Zondision tick: when OutputMode=13, keep the SDK session's 3D state in
+    // sync with StereoActive. Zondision rides the Half-SBS screen output -- the
+    // display's own driver weaves it. Fires regardless of whether stereo is
+    // currently active so the SDK sees the on/off transitions.
+    wiz3d::ZondisionCore_Tick((unsigned)g_OutputMode, g_bStereoActive);
 
     if (!g_bStereoActive || !g_pContext || !g_pDevice11)
         return g_pfnOrigPresent(pSC, SyncInterval, Flags);
@@ -2943,6 +2950,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID lpReserved)
         CleanupShadowFixup();
         g_Katanga.Shutdown();
         g_NV3D.Shutdown();
+        wiz3d::ZondisionCore_Shutdown();
         for (auto& kv : g_scShadow) kv.second.Release();
         g_scShadow.clear();
         if (g_pReadbackTex){ g_pReadbackTex->Release();g_pReadbackTex = nullptr; }

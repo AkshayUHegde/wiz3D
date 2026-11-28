@@ -243,7 +243,14 @@ foreach ($archName in $archs) {
                 (Join-Path $repoRoot 'releases\wiz3D\Stereo-Injector\DX8'),
                 (Join-Path $repoRoot 'releases\wiz3D\Stereo-Injector\DX9\32-bit'),
                 (Join-Path $repoRoot 'releases\wiz3D\Stereo-Injector\DX10-11\32-bit'),
-                (Join-Path $repoRoot 'releases\wiz3D\OpenGL-Quad-Buffer-Stereo\32-bit')
+                (Join-Path $repoRoot 'releases\wiz3D\OpenGL-Quad-Buffer-Stereo\32-bit'),
+                # HD3D (AmdQbProxy) + NvDirectMode backends: Zondision via
+                # Shared/ZondisionCore (0.4.4+); same Half-SBS-on-screen +
+                # SDK tick pattern as the Stereo-Injector wrappers.
+                (Join-Path $repoRoot 'releases\wiz3D\HD3D\32-bit'),
+                (Join-Path $repoRoot 'releases\wiz3D\3D-Vision-Direct\DX9\32-bit'),
+                (Join-Path $repoRoot 'releases\wiz3D\3D-Vision-Direct\DX10\32-bit'),
+                (Join-Path $repoRoot 'releases\wiz3D\3D-Vision-Direct\DX11\32-bit')
             )
             foreach ($leaf in $zondisionLeaves) {
                 if (-not (Test-Path $leaf)) { continue }
@@ -260,7 +267,12 @@ foreach ($archName in $archs) {
                 (Join-Path $repoRoot 'releases\wiz3D\Stereo-Injector\Vulkan\64-bit'),
                 (Join-Path $repoRoot 'releases\wiz3D\Stereo-Injector\DX9\64-bit'),
                 (Join-Path $repoRoot 'releases\wiz3D\Stereo-Injector\DX10-11\64-bit'),
-                (Join-Path $repoRoot 'releases\wiz3D\OpenGL-Quad-Buffer-Stereo\64-bit')
+                (Join-Path $repoRoot 'releases\wiz3D\OpenGL-Quad-Buffer-Stereo\64-bit'),
+                # HD3D (AmdQbProxy) + NvDirectMode backends: see 32-bit comment above.
+                (Join-Path $repoRoot 'releases\wiz3D\HD3D\64-bit'),
+                (Join-Path $repoRoot 'releases\wiz3D\3D-Vision-Direct\DX9\64-bit'),
+                (Join-Path $repoRoot 'releases\wiz3D\3D-Vision-Direct\DX10\64-bit'),
+                (Join-Path $repoRoot 'releases\wiz3D\3D-Vision-Direct\DX11\64-bit')
             )
             foreach ($leaf in $zondisionLeaves) {
                 if (-not (Test-Path $leaf)) { continue }

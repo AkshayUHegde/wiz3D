@@ -7,6 +7,7 @@
 #include "gl_hooks.h"
 #include "fbo_state.h"
 #include "eye_state.h"
+#include "../../Shared/ZondisionCore.h"   // Zondision glasses-free SBS display rail (OutputMode=13)
 
 #include <string.h>
 
@@ -99,9 +100,13 @@ extern "C" __declspec(dllexport) BOOL WINAPI wglMakeCurrent(HDC hdc, HGLRC hglrc
     return ok;
 }
 
+extern "C" int NvDM_OutputMode();
+
 extern "C" __declspec(dllexport) BOOL WINAPI wglSwapBuffers(HDC hdc)
 {
     EnsureReals();
+    // Zondision tick when OutputMode=13 (see d3d11 SwapChainProxy::Present).
+    wiz3d::ZondisionCore_Tick((unsigned)NvDM_OutputMode(), /*stereoActive*/ true);
     // Blit active-eye FBO color to the real default framebuffer before the
     // OS-level swap, but only if FBO routing is on (WrapDevices=1). With
     // WrapDevices=0 the FBO was never created, so just real swap.

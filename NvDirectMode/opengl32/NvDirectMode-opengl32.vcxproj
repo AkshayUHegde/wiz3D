@@ -143,6 +143,7 @@
     <ClCompile Include="eye_state.cpp" />
     <ClCompile Include="fbo_state.cpp" />
     <ClCompile Include="gl_hooks.cpp" />
+    <ClCompile Include="..\..\Shared\ZondisionCore.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="eye_state.h" />

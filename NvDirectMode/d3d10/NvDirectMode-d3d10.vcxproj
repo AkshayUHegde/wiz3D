@@ -163,6 +163,7 @@
     <ClCompile Include="swapchain_helpers.cpp" />
     <ClCompile Include="eye_state.cpp" />
     <ClCompile Include="magic_header_capture.cpp" />
+    <ClCompile Include="..\..\Shared\ZondisionCore.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="proxy_factory.h" />

@@ -171,6 +171,7 @@
     <ClCompile Include="..\..\Shared\KatangaProducerDX9.cpp" />
     <ClCompile Include="..\..\Shared\NV3DOutputDX9.cpp" />
     <ClCompile Include="..\..\Shared\DpiAwareness.cpp" />
+    <ClCompile Include="..\..\Shared\ZondisionCore.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="D3D9Proxy.h" />

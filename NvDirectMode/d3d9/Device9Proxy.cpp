@@ -12,6 +12,7 @@
 #include "eye_state.h"
 #include "log.h"
 #include "../anaglyph_matrices.h"
+#include "../../Shared/ZondisionCore.h"   // Zondision glasses-free SBS display rail (OutputMode=13)
 
 // SR-Lib — static library wrapping the Simulated Reality SDK.
 // All SR import libs are merged into SR-mt[d].lib; the final DLL must
@@ -1003,6 +1004,8 @@ HRESULT Device9Proxy::Reset(D3DPRESENT_PARAMETERS* p)
 
 HRESULT Device9Proxy::Present(CONST RECT* sr, CONST RECT* dr, HWND h, CONST RGNDATA* d)
 {
+    // Zondision tick when OutputMode=13 (see d3d11 SwapChainProxy::Present).
+    wiz3d::ZondisionCore_Tick((unsigned)NvDM_OutputMode(), /*stereoActive*/ true);
     // Stage 4: composite captured eyes into the real BB before forwarding,
     // so the Present writes a SBS / T-B / mono image to the visible surface.
     CompositeAndPresent();
@@ -1271,6 +1274,7 @@ HRESULT Device9Proxy::SetConvolutionMonoKernel(UINT W, UINT H, float* r, float* 
 HRESULT Device9Proxy::ComposeRects(IDirect3DSurface9* pS, IDirect3DSurface9* pD, IDirect3DVertexBuffer9* pSR, UINT N, IDirect3DVertexBuffer9* pDR, D3DCOMPOSERECTSOP O, INT X, INT Y) { return m_realEx->ComposeRects(pS, pD, pSR, N, pDR, O, X, Y); }
 HRESULT Device9Proxy::PresentEx(CONST RECT* sR, CONST RECT* dR, HWND h, CONST RGNDATA* pD, DWORD F)
 {
+    wiz3d::ZondisionCore_Tick((unsigned)NvDM_OutputMode(), /*stereoActive*/ true);
     // Same composite as Present() — capture latest eye + StretchRect both
     // eyes (or fallback) into the real BB, then forward.
     CompositeAndPresent();

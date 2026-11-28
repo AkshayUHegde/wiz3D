@@ -21,6 +21,7 @@
 #include <windows.h>
 #include "../proxy_version.h"
 #include "../../Shared/OutputModeNames.h"
+#include "../../Shared/ZondisionCore.h"   // Zondision shutdown at DLL detach
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1110,6 +1111,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID lpReserved)
 
     case DLL_PROCESS_DETACH:
         Log("=== NvDirectMode opengl32 proxy unloading ===\n");
+        wiz3d::ZondisionCore_Shutdown();   // stop Zondision SDK + free ZimoAdapter.dll (idempotent if never ticked)
         if (g_hVEH)
         {
             RemoveVectoredExceptionHandler(g_hVEH);

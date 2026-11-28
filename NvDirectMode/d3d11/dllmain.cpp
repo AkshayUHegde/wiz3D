@@ -19,6 +19,7 @@
 #include "swapchain_helpers.h"
 #include "../../Shared/OutputModeNames.h"
 #include "../../Shared/DpiAwareness.h"
+#include "../../Shared/ZondisionCore.h"   // Zondision shutdown at DLL detach
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -859,6 +860,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID lpReserved)
         if (lpReserved != NULL)
             InterlockedExchange(&g_processDetaching, 1);
         Log("=== NvDirectMode d3d11 proxy unloading ===\n");
+        wiz3d::ZondisionCore_Shutdown();   // stop Zondision SDK + free ZimoAdapter.dll (idempotent if never ticked)
         UninstallEOSOverlayBlock();
         if (g_hVEH)
         {

@@ -8,6 +8,7 @@
 #include "eye_state.h"
 #include "log.h"
 #include "../anaglyph_matrices.h"
+#include "../../Shared/ZondisionCore.h"   // Zondision glasses-free SBS display rail (OutputMode=13)
 
 // SR-Lib — static library wrapping the Simulated Reality SDK.
 // All SR import libs are merged into SR-mt[d].lib; the final DLL must
@@ -945,6 +946,8 @@ void SwapChainProxy::CaptureAndPresentBlit()
 HRESULT STDMETHODCALLTYPE SwapChainProxy::Present(UINT SyncInterval, UINT Flags)
 {
     NVDM_TRACE_FIRST_N(4, "  d3d10 SwapChainProxy::Present(SyncInterval=%u, Flags=0x%X)\n", SyncInterval, Flags);
+    // Zondision tick when OutputMode=13. See d3d11 SwapChainProxy::Present for rationale.
+    wiz3d::ZondisionCore_Tick((unsigned)NvDM_OutputMode(), /*stereoActive*/ true);
     CaptureAndPresentBlit();
     return m_real->Present(SyncInterval, Flags);
 }

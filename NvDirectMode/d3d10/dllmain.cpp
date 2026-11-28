@@ -12,6 +12,7 @@
 #include "proxy_factory.h"
 #include "swapchain_helpers.h"
 #include "../../Shared/OutputModeNames.h"
+#include "../../Shared/ZondisionCore.h"   // Zondision shutdown at DLL detach
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -375,6 +376,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID lpReserved)
         if (lpReserved != NULL)
             InterlockedExchange(&g_processDetaching, 1);  // shutdown shield; see dllmain.cpp header
         Log("=== NvDirectMode d3d10 proxy unloading ===\n");
+        wiz3d::ZondisionCore_Shutdown();   // stop Zondision SDK + free ZimoAdapter.dll (idempotent if never ticked)
         if (g_hVEH) { RemoveVectoredExceptionHandler(g_hVEH); g_hVEH = NULL; }
         if (g_hRealD3D10) { FreeLibrary(g_hRealD3D10); g_hRealD3D10 = NULL; }
         if (g_logFile) { fclose(g_logFile); g_logFile = NULL; }
