@@ -8,6 +8,7 @@
 
 #include "Layer.h"
 #include "FamilyVK.h"
+#include "ShaderHunterVK.h"
 #include "../S3DAPI/GlobalData.h"
 #include "../S3DAPI/ReadData.h"
 #include "../S3DAPI/KeyboardHook.h"
@@ -245,6 +246,16 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_CreateInstance(
         LoadVkSwitches();
         LoadFamilies();
         LogVkSwitches();
+        // 0.4.4 ShaderHunterVK: wire the Numpad hotkey dispatch. S3DAPI's
+        // KeyboardHook calls these function pointers when the Hunt* events
+        // fire; the Vulkan layer stays silent until Numpad 0 is pressed.
+        gInfo.HuntToggleHandler             = &HunterOnToggle;
+        gInfo.HuntPrevHandler               = &HunterOnCyclePrev;
+        gInfo.HuntNextHandler               = &HunterOnCycleNext;
+        gInfo.HuntToggleGranularityHandler  = &HunterOnToggleGranularity;
+        // Stage-2 handlers (capture + mono-force) land in 0.5.0 when Vulkan's
+        // SPIR-V capture dump + <Mono> primitive schema exist. Leaving
+        // HuntCaptureHandler / HuntMonoCurrentHandler null is a silent no-op.
     }
     // pinLayer / VKPinLayer: hosts that destroy their instance between boots would unload the layer under its own
     // threads; it stays loaded for the process's life.

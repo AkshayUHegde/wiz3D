@@ -130,6 +130,7 @@
     <ClCompile Include="LaserSightVK.cpp" />
     <ClCompile Include="AutoFocusVK.cpp" />
     <ClCompile Include="OSDRendererVK.cpp" />
+    <ClCompile Include="ShaderHunterVK.cpp" />
     <ClCompile Include="ScreenshotVK.cpp" />
     <ClCompile Include="ProfileVK.cpp" />
     <ClCompile Include="FamilyVK.cpp" />
@@ -140,6 +141,7 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="Layer.h" />
+    <ClInclude Include="ShaderHunterVK.h" />
     <ClInclude Include="FsPatch.h" />
     <ClInclude Include="ProfileVK.h" />
     <ClInclude Include="FamilyVK.h" />

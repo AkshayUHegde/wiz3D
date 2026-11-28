@@ -7,6 +7,7 @@
 
 #include "Layer.h"
 #include "FamilyVK.h"
+#include "ShaderHunterVK.h"
 #include "../S3DAPI/GlobalData.h"
 #include "../S3DAPI/KeyboardHook.h"
 #include "../S3DAPI/Zondision.h"
@@ -482,6 +483,11 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_QueuePresentKHR(VkQueue queue, const 
         info.waitSemaphoreCount = (uint32_t)wait.size();
         info.pWaitSemaphores = wait.data();
     }
+    // 0.4.4 ShaderHunterVK: FrameEnd fires before the actual present so the
+    // sorted cycle + flash counter are up-to-date for the next frame's hotkey
+    // press. Early-returns cheaply when hunt mode is off.
+    HunterFrameEnd();
+
     VkResult r;
     { const auto ql = FgQueueLock(); r = d->QueuePresentKHR(queue, &info); }
     // OUT_OF_DATE/SUBOPTIMAL are routine; anything else (DEVICE_LOST above all)

@@ -7,6 +7,7 @@
 // the FPS counter and the hotkey list, drawn by GDI into images that a quad pipeline blends over the frame.
 
 #include "Layer.h"
+#include "ShaderHunterVK.h"
 #include "../S3DAPI/GlobalData.h"
 #include <algorithm>
 #include <string.h>
@@ -452,16 +453,48 @@ OsdTarget* EnsureTarget(DeviceData* d, OsdState* o, const OsdPass& pass, VkImage
 }
 
 // ShowOSD: 2 shows the strip always, 1 for two seconds after a setting changed, 0 never.
+// 0.4.4 ShaderHunterVK: while hunt mode is active, the strip is always shown so
+// the user sees which CRC is currently cycled (independent of ShowOSD).
 bool WantStatus(const OsdState* o)
 {
+    if (HunterIsActive()) return true;
     if (gInfo.ShowOSD >= 2) return true;
     if (gInfo.ShowOSD == 0) return false;
     return GetTickCount64() < o->statusUntil;
 }
 
 // DX11's strip: "Conv" is the convergence shift, "Screen Plane" the zero-parallax depth 1/One_div_ZPS.
+// Hunt-mode override: when ShaderHunterVK is active the status strip shows the
+// HUNT state instead of the preset telemetry (mirrors OSDRenderer.cpp:664-698).
+// Single-line because the Vulkan OSD only owns one status slot in Stage 3;
+// Stage 4 can add a second slot for the Numpad help footer if we want it.
 void BuildStatusText(wchar_t* out, size_t cap)
 {
+    if (HunterIsActive())
+    {
+        const HunterState h = HunterGetState();
+        if (h.hiddenCRC == 0)
+        {
+            _snwprintf_s(out, cap, _TRUNCATE,
+                         L"HUNT   |   no CRC selected   |   %zu CRCs drawn last frame   |   Num0 exit / Num2 next",
+                         h.cycleSize);
+        }
+        else if (h.drawGranularity)
+        {
+            _snwprintf_s(out, cap, _TRUNCATE,
+                         L"HUNT [Draw]   |   %hs:0x%08X   |   draw %zu/%zu   |   cycle %zu/%zu   |   Num5 CRC",
+                         (h.hiddenStage == HuntStage::VS ? "VS" : "FS"),
+                         h.hiddenCRC, h.drawCycleIdx, h.drawCycleSize, h.cycleIdx, h.cycleSize);
+        }
+        else
+        {
+            _snwprintf_s(out, cap, _TRUNCATE,
+                         L"HUNT   |   %hs:0x%08X   |   draws %u   |   cycle %zu/%zu   |   Num1 prev / Num2 next / Num5 Draw",
+                         (h.hiddenStage == HuntStage::VS ? "VS" : "FS"),
+                         h.hiddenCRC, h.drawsForHidden, h.cycleIdx, h.cycleSize);
+        }
+        return;
+    }
     const CameraPreset* p = gInfo.Input.GetActivePreset();
     const float sepPercent = p ? p->StereoBase / 0.008f : 0.f;
     const float screenPlane = (p && p->One_div_ZPS != 0.f) ? 1.f / p->One_div_ZPS : 0.f;

@@ -7,6 +7,7 @@
 // re-issued for the right eye at its end; dispatches are doubled in place; copies, clears and barriers are mirrored.
 
 #include "Layer.h"
+#include "ShaderHunterVK.h"
 #include "FamilyVK.h"
 #include "../S3DAPI/GlobalData.h"
 #include <string.h>
@@ -245,7 +246,10 @@ struct CmdState
     std::unordered_map<VkPipelineLayout, LayoutFacts> layoutCache;
     struct PipelineFacts { VkPipelineLayout layout; bool shifted; bool posUsesMatrix; uint32_t posSet; uint64_t posMask; bool depthEqual; bool remapCS; uint32_t csCrc; bool depthOn; bool spriteShape; uint32_t posBinding = UINT32_MAX;
                            bool repointPos = false;      // its claims re-point cached right-eye camera bindings
-                           bool worldQuad = false; };    // world quad: self-shifted, never pinned as small
+                           bool worldQuad = false;       // world quad: self-shifted, never pinned as small
+                           // 0.4.4 ShaderHunterVK: the pipeline's graphics-stage CRCs so CmdBindPipeline
+                           // can stash them on CmdState for the subsequent CmdDraw*'s NoteDraw.
+                           uint32_t vsCrc = 0, fsCrc = 0; };
     std::unordered_map<VkPipeline, PipelineFacts>     pipelineCache;
     bool gfxShifted = false;                          // bound graphics pipeline carries the patch
     bool lampPipe = false;
@@ -260,6 +264,10 @@ struct CmdState
     uint64_t gfxPosMask = 0;
     bool gfxRepointPos = false;                       // PipelineFacts::repointPos of the bound graphics pipeline
     bool gfxWorldQuad = false;                        // PipelineFacts::worldQuad of the bound graphics pipeline
+    // 0.4.4 ShaderHunterVK: CRCs of the currently-bound graphics pipeline's
+    // stages. CmdBindPipeline stashes from PipelineFacts; every CmdDraw*
+    // variant reads these at the top of its hook for NoteDraw / ShouldSkipDraw.
+    uint32_t huntVsCrc = 0, huntFsCrc = 0;
     uint64_t objGen = 0;
 };
 
@@ -374,7 +382,8 @@ static VkPipelineLayout PipelineLayoutFor(DeviceData* d, CmdState* s, VkPipeline
                                        f.depthEqual = pit->second.depthOp == (int)VK_COMPARE_OP_EQUAL; f.remapCS = pit->second.remapCS; f.csCrc = pit->second.csCrc;
                                        f.depthOn = pit->second.depthOp >= 0; f.spriteShape = pit->second.depthOp < 0 && pit->second.rsxInputs >= 4;
                                        f.repointPos = FamiliesRepointVS(pit->second.vsCrc);
-                                       f.worldQuad = FamiliesWorldQuadVS(pit->second.vsCrc); }
+                                       f.worldQuad = FamiliesWorldQuadVS(pit->second.vsCrc);
+                                       f.vsCrc = pit->second.vsCrc; f.fsCrc = pit->second.fsCrc; }
     }
     auto& slot = s->pipelineCache[pipeline];
     slot = f;
@@ -1102,6 +1111,10 @@ static VKAPI_ATTR void VKAPI_CALL Hook_CmdBindPipeline(VkCommandBuffer cb, VkPip
         s->gfxEqualPass = facts && facts->depthEqual;
         s->gfxDepthOn = facts && facts->depthOn;
         s->gfxSpriteShape = facts && facts->spriteShape;
+        // 0.4.4 ShaderHunterVK: carry the pipeline's shader CRCs for the next
+        // CmdDraw*'s NoteDraw / ShouldSkipDraw. Zero when no cache hit.
+        s->huntVsCrc = facts ? facts->vsCrc : 0;
+        s->huntFsCrc = facts ? facts->fsCrc : 0;
     }
     else if (bp == VK_PIPELINE_BIND_POINT_COMPUTE) { s->compPipeline = pipeline; s->compLayout = layout; s->compRemap = facts && facts->remapCS; s->compCrc = facts ? facts->csCrc : 0; }
     if (Recording(s) && !s->replaying)
@@ -1655,8 +1668,16 @@ static VKAPI_ATTR void VKAPI_CALL Hook_CmdDraw(VkCommandBuffer cb, uint32_t vc, 
     if (screen) ClaimFullScreenSets(d, s);
     ClaimCameraSet(d, s, screen);
     EnsureEyeSet(d, s);
-    pt.pause(); d->CmdDraw(cb, vc, ic, fv, fi); pt.resume();
-    if (Recording(s) && !s->replaying) { Rec& r = Push(s, Op::Draw); r.u[0] = vc; r.u[1] = ic; r.u[2] = fv; r.u[3] = fi; }
+    // 0.4.4 ShaderHunterVK: record the draw against the bound pipeline's CRCs,
+    // then suppress both the submit and its right-eye replay record when the
+    // hunted CRC is flashing. Symmetric skip across eyes.
+    HunterNoteDraw(s->huntVsCrc, s->huntFsCrc);
+    const bool huntSkip = HunterShouldSkipDraw(s->huntVsCrc, s->huntFsCrc);
+    if (!huntSkip)
+    {
+        pt.pause(); d->CmdDraw(cb, vc, ic, fv, fi); pt.resume();
+        if (Recording(s) && !s->replaying) { Rec& r = Push(s, Op::Draw); r.u[0] = vc; r.u[1] = ic; r.u[2] = fv; r.u[3] = fi; }
+    }
 }
 
 static VKAPI_ATTR void VKAPI_CALL Hook_CmdDrawIndexed(VkCommandBuffer cb, uint32_t ic, uint32_t inst, uint32_t fi, int32_t vo, uint32_t fInst)
@@ -1669,8 +1690,13 @@ static VKAPI_ATTR void VKAPI_CALL Hook_CmdDrawIndexed(VkCommandBuffer cb, uint32
     if (screen) ClaimFullScreenSets(d, s);
     ClaimCameraSet(d, s, screen);
     EnsureEyeSet(d, s);
-    pt.pause(); d->CmdDrawIndexed(cb, ic, inst, fi, vo, fInst); pt.resume();
-    if (Recording(s) && !s->replaying) { Rec& r = Push(s, Op::DrawIndexed); r.u[0] = ic; r.u[1] = inst; r.u[2] = fi; r.u[3] = (uint32_t)vo; r.u[4] = fInst; }
+    HunterNoteDraw(s->huntVsCrc, s->huntFsCrc);
+    const bool huntSkip = HunterShouldSkipDraw(s->huntVsCrc, s->huntFsCrc);
+    if (!huntSkip)
+    {
+        pt.pause(); d->CmdDrawIndexed(cb, ic, inst, fi, vo, fInst); pt.resume();
+        if (Recording(s) && !s->replaying) { Rec& r = Push(s, Op::DrawIndexed); r.u[0] = ic; r.u[1] = inst; r.u[2] = fi; r.u[3] = (uint32_t)vo; r.u[4] = fInst; }
+    }
 }
 
 // VK_EXT_multi_draw: one call per range, in both eyes, so the replay records each (gl_DrawID differs; hosts using
@@ -1717,8 +1743,13 @@ static VKAPI_ATTR void VKAPI_CALL Hook_CmdDrawIndirect(VkCommandBuffer cb, VkBuf
     PerfScope pt(d->perf.draws);
     ClaimCameraSet(d, s, false);
     EnsureEyeSet(d, s);
-    pt.pause(); d->CmdDrawIndirect(cb, buf, off, count, stride); pt.resume();
-    if (Recording(s) && !s->replaying) { Rec& r = Push(s, Op::DrawIndirect); r.h[0] = (uint64_t)buf; r.h[1] = off; r.u[0] = count; r.u[1] = stride; }
+    HunterNoteDraw(s->huntVsCrc, s->huntFsCrc);
+    const bool huntSkip = HunterShouldSkipDraw(s->huntVsCrc, s->huntFsCrc);
+    if (!huntSkip)
+    {
+        pt.pause(); d->CmdDrawIndirect(cb, buf, off, count, stride); pt.resume();
+        if (Recording(s) && !s->replaying) { Rec& r = Push(s, Op::DrawIndirect); r.h[0] = (uint64_t)buf; r.h[1] = off; r.u[0] = count; r.u[1] = stride; }
+    }
 }
 
 static VKAPI_ATTR void VKAPI_CALL Hook_CmdDrawIndexedIndirect(VkCommandBuffer cb, VkBuffer buf, VkDeviceSize off, uint32_t count, uint32_t stride)
@@ -1727,8 +1758,13 @@ static VKAPI_ATTR void VKAPI_CALL Hook_CmdDrawIndexedIndirect(VkCommandBuffer cb
     PerfScope pt(d->perf.draws);
     ClaimCameraSet(d, s, false);
     EnsureEyeSet(d, s);
-    pt.pause(); d->CmdDrawIndexedIndirect(cb, buf, off, count, stride); pt.resume();
-    if (Recording(s) && !s->replaying) { Rec& r = Push(s, Op::DrawIndexedIndirect); r.h[0] = (uint64_t)buf; r.h[1] = off; r.u[0] = count; r.u[1] = stride; }
+    HunterNoteDraw(s->huntVsCrc, s->huntFsCrc);
+    const bool huntSkip = HunterShouldSkipDraw(s->huntVsCrc, s->huntFsCrc);
+    if (!huntSkip)
+    {
+        pt.pause(); d->CmdDrawIndexedIndirect(cb, buf, off, count, stride); pt.resume();
+        if (Recording(s) && !s->replaying) { Rec& r = Push(s, Op::DrawIndexedIndirect); r.h[0] = (uint64_t)buf; r.h[1] = off; r.u[0] = count; r.u[1] = stride; }
+    }
 }
 
 // VK_KHR_draw_indirect_count: recorded like any draw.
@@ -1739,12 +1775,17 @@ static VKAPI_ATTR void VKAPI_CALL Hook_CmdDrawIndirectCount(
     PerfScope pt(d->perf.draws);
     ClaimCameraSet(d, s, false);
     EnsureEyeSet(d, s);
-    pt.pause(); d->CmdDrawIndirectCount(cb, buf, off, cntBuf, cntOff, maxDraws, stride); pt.resume();
-    if (Recording(s) && !s->replaying)
+    HunterNoteDraw(s->huntVsCrc, s->huntFsCrc);
+    const bool huntSkip = HunterShouldSkipDraw(s->huntVsCrc, s->huntFsCrc);
+    if (!huntSkip)
     {
-        Rec& r = Push(s, Op::DrawIndirectCount);
-        r.h[0] = (uint64_t)buf; r.h[1] = off; r.h[2] = (uint64_t)cntBuf; r.h[3] = cntOff;
-        r.u[0] = maxDraws; r.u[1] = stride;
+        pt.pause(); d->CmdDrawIndirectCount(cb, buf, off, cntBuf, cntOff, maxDraws, stride); pt.resume();
+        if (Recording(s) && !s->replaying)
+        {
+            Rec& r = Push(s, Op::DrawIndirectCount);
+            r.h[0] = (uint64_t)buf; r.h[1] = off; r.h[2] = (uint64_t)cntBuf; r.h[3] = cntOff;
+            r.u[0] = maxDraws; r.u[1] = stride;
+        }
     }
 }
 
@@ -1755,12 +1796,17 @@ static VKAPI_ATTR void VKAPI_CALL Hook_CmdDrawIndexedIndirectCount(
     PerfScope pt(d->perf.draws);
     ClaimCameraSet(d, s, false);
     EnsureEyeSet(d, s);
-    pt.pause(); d->CmdDrawIndexedIndirectCount(cb, buf, off, cntBuf, cntOff, maxDraws, stride); pt.resume();
-    if (Recording(s) && !s->replaying)
+    HunterNoteDraw(s->huntVsCrc, s->huntFsCrc);
+    const bool huntSkip = HunterShouldSkipDraw(s->huntVsCrc, s->huntFsCrc);
+    if (!huntSkip)
     {
-        Rec& r = Push(s, Op::DrawIndexedIndirectCount);
-        r.h[0] = (uint64_t)buf; r.h[1] = off; r.h[2] = (uint64_t)cntBuf; r.h[3] = cntOff;
-        r.u[0] = maxDraws; r.u[1] = stride;
+        pt.pause(); d->CmdDrawIndexedIndirectCount(cb, buf, off, cntBuf, cntOff, maxDraws, stride); pt.resume();
+        if (Recording(s) && !s->replaying)
+        {
+            Rec& r = Push(s, Op::DrawIndexedIndirectCount);
+            r.h[0] = (uint64_t)buf; r.h[1] = off; r.h[2] = (uint64_t)cntBuf; r.h[3] = cntOff;
+            r.u[0] = maxDraws; r.u[1] = stride;
+        }
     }
 }
 
@@ -1775,8 +1821,13 @@ static VKAPI_ATTR void VKAPI_CALL Hook_CmdDrawMeshTasksEXT(VkCommandBuffer cb, u
     PerfScope pt(d->perf.draws);
     ClaimCameraSet(d, s, false);
     EnsureEyeSet(d, s);
-    pt.pause(); d->CmdDrawMeshTasksEXT(cb, x, y, z); pt.resume();
-    if (Recording(s) && !s->replaying) { Rec& r = Push(s, Op::DrawMeshTasks); r.u[0] = x; r.u[1] = y; r.u[2] = z; }
+    HunterNoteDraw(s->huntVsCrc, s->huntFsCrc);
+    const bool huntSkip = HunterShouldSkipDraw(s->huntVsCrc, s->huntFsCrc);
+    if (!huntSkip)
+    {
+        pt.pause(); d->CmdDrawMeshTasksEXT(cb, x, y, z); pt.resume();
+        if (Recording(s) && !s->replaying) { Rec& r = Push(s, Op::DrawMeshTasks); r.u[0] = x; r.u[1] = y; r.u[2] = z; }
+    }
 }
 
 static VKAPI_ATTR void VKAPI_CALL Hook_CmdDrawMeshTasksIndirectEXT(VkCommandBuffer cb, VkBuffer buf, VkDeviceSize off, uint32_t count, uint32_t stride)
@@ -1788,8 +1839,13 @@ static VKAPI_ATTR void VKAPI_CALL Hook_CmdDrawMeshTasksIndirectEXT(VkCommandBuff
     PerfScope pt(d->perf.draws);
     ClaimCameraSet(d, s, false);
     EnsureEyeSet(d, s);
-    pt.pause(); d->CmdDrawMeshTasksIndirectEXT(cb, buf, off, count, stride); pt.resume();
-    if (Recording(s) && !s->replaying) { Rec& r = Push(s, Op::DrawMeshTasksIndirect); r.h[0] = (uint64_t)buf; r.h[1] = off; r.u[0] = count; r.u[1] = stride; }
+    HunterNoteDraw(s->huntVsCrc, s->huntFsCrc);
+    const bool huntSkip = HunterShouldSkipDraw(s->huntVsCrc, s->huntFsCrc);
+    if (!huntSkip)
+    {
+        pt.pause(); d->CmdDrawMeshTasksIndirectEXT(cb, buf, off, count, stride); pt.resume();
+        if (Recording(s) && !s->replaying) { Rec& r = Push(s, Op::DrawMeshTasksIndirect); r.h[0] = (uint64_t)buf; r.h[1] = off; r.u[0] = count; r.u[1] = stride; }
+    }
 }
 
 static VKAPI_ATTR void VKAPI_CALL Hook_CmdDrawMeshTasksIndirectCountEXT(
@@ -1802,12 +1858,17 @@ static VKAPI_ATTR void VKAPI_CALL Hook_CmdDrawMeshTasksIndirectCountEXT(
     PerfScope pt(d->perf.draws);
     ClaimCameraSet(d, s, false);
     EnsureEyeSet(d, s);
-    pt.pause(); d->CmdDrawMeshTasksIndirectCountEXT(cb, buf, off, cntBuf, cntOff, maxDraws, stride); pt.resume();
-    if (Recording(s) && !s->replaying)
+    HunterNoteDraw(s->huntVsCrc, s->huntFsCrc);
+    const bool huntSkip = HunterShouldSkipDraw(s->huntVsCrc, s->huntFsCrc);
+    if (!huntSkip)
     {
-        Rec& r = Push(s, Op::DrawMeshTasksIndirectCount);
-        r.h[0] = (uint64_t)buf; r.h[1] = off; r.h[2] = (uint64_t)cntBuf; r.h[3] = cntOff;
-        r.u[0] = maxDraws; r.u[1] = stride;
+        pt.pause(); d->CmdDrawMeshTasksIndirectCountEXT(cb, buf, off, cntBuf, cntOff, maxDraws, stride); pt.resume();
+        if (Recording(s) && !s->replaying)
+        {
+            Rec& r = Push(s, Op::DrawMeshTasksIndirectCount);
+            r.h[0] = (uint64_t)buf; r.h[1] = off; r.h[2] = (uint64_t)cntBuf; r.h[3] = cntOff;
+            r.u[0] = maxDraws; r.u[1] = stride;
+        }
     }
 }
 
