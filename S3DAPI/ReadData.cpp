@@ -604,25 +604,92 @@ void ReadProfilesRouterType()
 	// Numpad 4 save toast can point at a path the user can open with one
 	// alt-tab to Explorer.
 	//
+	// 0.4.4: write-permission fallback. Installs under Program Files, Steam
+	// shared libraries on a read-only drive, or anywhere the game folder's
+	// ACLs block the user's write access, can't persist UserProfile.xml next
+	// to the exe. Probe the game folder for write access once at load; if it
+	// fails, fall back to the legacy %AppData%\wiz3D\UserProfile.xml location
+	// (per-user writable by definition). The TinyXML doc's SaveFile() then
+	// uses whichever path we settled on throughout the session.
+	//
 	// Migration: if a legacy %AppData%\wiz3D\UserProfile.xml still exists and
-	// the game-folder one doesn't, copy it over on first boot so the user's
-	// existing fixes are preserved. The TinyXML doc's SaveFile() uses the
-	// filename baked in at Load time, so subsequent Numpad 4 writes go to the
-	// new game-folder location without any further plumbing.
+	// the chosen location doesn't, copy it over on first boot so the user's
+	// existing fixes are preserved.
 	{
 		TCHAR exeDir[MAX_PATH];
 		_tcscpy_s<MAX_PATH>(exeDir, gInfo.ApplicationFileName);
 		PathRemoveFileSpec(exeDir);
-		TCHAR userProfilePath[MAX_PATH];
-		_stprintf_s<MAX_PATH>(userProfilePath, _T("%s\\UserProfile.xml"), exeDir);
+		TCHAR gameFolderPath[MAX_PATH];
+		_stprintf_s<MAX_PATH>(gameFolderPath, _T("%s\\UserProfile.xml"), exeDir);
 
+		// Game-folder write-access probe: try to open the target file for
+		// writing without creating it (reveals ACL denial without littering
+		// the folder); if the file doesn't exist, probe the folder by
+		// creating + deleting a transient .wiz3D_write_probe file. Either
+		// failure path => use the AppData fallback.
+		bool gameFolderWritable = false;
+		{
+			HANDLE h = CreateFile(gameFolderPath, GENERIC_WRITE,
+			                      FILE_SHARE_READ | FILE_SHARE_WRITE,
+			                      NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+			if (h != INVALID_HANDLE_VALUE)
+			{
+				gameFolderWritable = true;
+				CloseHandle(h);
+			}
+			else if (GetLastError() == ERROR_FILE_NOT_FOUND)
+			{
+				// File doesn't exist yet -- probe the parent directory.
+				TCHAR probe[MAX_PATH];
+				_stprintf_s<MAX_PATH>(probe, _T("%s\\.wiz3D_write_probe"), exeDir);
+				HANDLE hp = CreateFile(probe, GENERIC_WRITE, 0, NULL,
+				                       CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, NULL);
+				if (hp != INVALID_HANDLE_VALUE)
+				{
+					gameFolderWritable = true;
+					CloseHandle(hp);
+					DeleteFile(probe);
+				}
+			}
+		}
+
+		TCHAR userProfilePath[MAX_PATH];
+		if (gameFolderWritable)
+		{
+			_tcscpy_s<MAX_PATH>(userProfilePath, gameFolderPath);
+		}
+		else
+		{
+			// Fall back to %AppData%\wiz3D\UserProfile.xml. GetCurrentUserDirectory
+			// creates the wiz3D subdir if absent; if that itself fails (very
+			// unusual) fall through to the game-folder path so the error
+			// surface stays in the toast rather than a hidden no-op.
+			if (iz3d::resources::GetCurrentUserDirectory(userProfilePath))
+			{
+				PathAppend(userProfilePath, _T("UserProfile.xml"));
+				DEBUG_MESSAGE(_T("Game folder not writable; using AppData fallback: %s\n"),
+				              userProfilePath);
+			}
+			else
+			{
+				_tcscpy_s<MAX_PATH>(userProfilePath, gameFolderPath);
+				DEBUG_MESSAGE(_T("Game folder not writable and AppData unavailable; writes will fail: %s\n"),
+				              userProfilePath);
+			}
+		}
+
+		// Legacy migration: if the chosen path has no file yet but the
+		// legacy %AppData% location does, copy it over so the user's
+		// existing fixes are preserved on first boot after 0.4.3.
 		if (GetFileAttributes(userProfilePath) == INVALID_FILE_ATTRIBUTES)
 		{
 			TCHAR legacyPath[MAX_PATH];
 			if (iz3d::resources::GetCurrentUserDirectory(legacyPath))
 			{
 				PathAppend(legacyPath, _T("UserProfile.xml"));
-				if (GetFileAttributes(legacyPath) != INVALID_FILE_ATTRIBUTES)
+				// Skip the self-copy edge case when the chosen path IS the legacy path.
+				if (_tcsicmp(legacyPath, userProfilePath) != 0 &&
+				    GetFileAttributes(legacyPath) != INVALID_FILE_ATTRIBUTES)
 				{
 					// Braces matter: in FINAL_RELEASE builds DEBUG_MESSAGE expands
 					// to `if (FALSE) __noop`, which turns a bare `if ... else`
