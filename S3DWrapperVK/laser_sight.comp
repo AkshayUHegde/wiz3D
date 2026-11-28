@@ -19,7 +19,6 @@ layout(push_constant) uniform Params {
     uint  armThick;       // arm thickness in pixels (perpendicular to each arm)
     uint  centreGap;      // gap radius around the centre (pixels, no arm fill here)
     uint  centreDot;      // center-dot radius in pixels (0 = none)
-    uint  bgrSwap;        // 1 = destination view is BGRA (common desktop fmt), swap R<->B
 } u;
 
 layout(set = 0, binding = 0, rgba8) uniform image2D dst;
@@ -84,11 +83,5 @@ void main()
     vec4 sightCol = vec4(float(u.color.r), float(u.color.g), float(u.color.b), float(u.color.a)) / 255.0;
     // Alpha-over blend: output = sightCol.rgb * m + prev.rgb * (1 - m).
     vec3 outRgb = sightCol.rgb * (m * sightCol.a) + prev.rgb * (1.0 - m * sightCol.a);
-    // BGRA swapchains: the storage-image view is B8G8R8A8_UNORM, so the R and
-    // B channels in the vec4 are swapped vs the author's intent. Reorder here
-    // so the crosshair's "green" comes out green on both R8G8B8A8 and
-    // B8G8R8A8 displays. prev is in the same channel order as the destination,
-    // so it passes through untouched.
-    if (u.bgrSwap != 0u) outRgb = outRgb.bgr;
     imageStore(dst, ivec2(px), vec4(outRgb, 1.0));
 }
