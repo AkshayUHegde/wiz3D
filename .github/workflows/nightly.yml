@@ -1,0 +1,121 @@
+name: Nightly Prerelease
+
+# Nightly tier that sits between the per-push CI (release.yml -> artifact
+# uploaded to the workflow run) and manual tagged Draft Releases (0.4.4 etc.).
+# Produces a single rolling GitHub prerelease tagged `nightly-latest` that
+# always points at main's current tip, so external testers can bookmark one
+# URL and always grab the newest build without digging into the Actions tab.
+#
+# Bo3b's original model (per-push CI artifact + manual Draft Releases) is
+# unchanged: this just adds a shareable "current main" endpoint on top.
+
+on:
+  # Runs on every push to main (promote-to-main is the "nightly cut" trigger).
+  push:
+    branches: [main]
+  # Plus a daily 02:00 UTC schedule as a safety net if main didn't move.
+  schedule:
+    - cron: '0 2 * * *'
+  # And manually from the Actions tab when a tester asks for a fresh build.
+  workflow_dispatch:
+
+# Only one nightly build runs at a time; a newer push cancels an earlier one.
+concurrency:
+  group: nightly
+  cancel-in-progress: true
+
+jobs:
+  nightly:
+    runs-on: windows-2025-vs2026
+    permissions:
+      # Required to replace the rolling `nightly-latest` tag + release.
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v3
+
+      - name: Generate version header
+        run: .\bin\generate_version.ps1
+
+      # Same build matrix as release.yml's final-release job. Kept inline
+      # rather than reusable-workflow'd so this file stays self-contained --
+      # easier to tweak the nightly without touching the per-push CI.
+      - name: Build S3DDriver.sln (Final Release, Win32)
+        run: msbuild S3DDriver.sln /p:Configuration="Final Release" /p:Platform=Win32 /m /nologo /verbosity:minimal
+
+      - name: Build S3DDriver.sln (Final Release, x64)
+        run: msbuild S3DDriver.sln /p:Configuration="Final Release" /p:Platform=x64 /m /nologo /verbosity:minimal
+
+      - name: Build wiz3D-proxy.sln (Release, Win32)
+        run: msbuild wiz3D-proxy\wiz3D-proxy.sln /p:Configuration=Release /p:Platform=Win32 /m /nologo /verbosity:minimal
+
+      - name: Build wiz3D-proxy.sln (Release, x64)
+        run: msbuild wiz3D-proxy\wiz3D-proxy.sln /p:Configuration=Release /p:Platform=x64 /m /nologo /verbosity:minimal
+
+      - name: Build NvDirectMode.sln (Release, Win32)
+        run: msbuild NvDirectMode\NvDirectMode.sln /p:Configuration=Release /p:Platform=Win32 /m /nologo /verbosity:minimal
+
+      - name: Build NvDirectMode.sln (Release, x64)
+        run: msbuild NvDirectMode\NvDirectMode.sln /p:Configuration=Release /p:Platform=x64 /m /nologo /verbosity:minimal
+
+      - name: Stage releases tree
+        run: .\bin\deploy_to_releases.ps1
+
+      - name: Read version + build stamp
+        id: stamp
+        shell: pwsh
+        run: |
+          $raw = (Get-Content -Raw VERSION.txt).Trim()
+          $numeric = ($raw -split '-', 2)[0]
+          $sha = $env:GITHUB_SHA.Substring(0,8)
+          $date = (Get-Date -Format 'yyyy-MM-dd')
+          "version=$numeric" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "sha=$sha"         | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "date=$date"       | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "wiz3D nightly: $numeric  $date  $sha"
+
+      - name: Package nightly zip
+        shell: pwsh
+        run: |
+          $name = "wiz3D-nightly-${{ steps.stamp.outputs.date }}-${{ steps.stamp.outputs.sha }}.zip"
+          # Exclude SR-Native: its SDK DLLs can't ship from GitHub Actions
+          # (same reasoning as release.yml's artifact upload).
+          $staging = "nightly_staging"
+          if (Test-Path $staging) { Remove-Item $staging -Recurse -Force }
+          Copy-Item releases $staging -Recurse
+          if (Test-Path "$staging\wiz3D\SR-Native") { Remove-Item "$staging\wiz3D\SR-Native" -Recurse -Force }
+          Compress-Archive -Path "$staging\*" -DestinationPath $name -CompressionLevel Optimal
+          "zip=$name" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Packed $name"
+        id: pack
+
+      # Replace the rolling nightly-latest tag + release each run. softprops
+      # handles the "delete+recreate" dance so there's never more than one
+      # active nightly-latest release.
+      - name: Publish rolling nightly prerelease
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: nightly-latest
+          name: "wiz3D nightly ${{ steps.stamp.outputs.version }}-dev (${{ steps.stamp.outputs.date }} / ${{ steps.stamp.outputs.sha }})"
+          body: |
+            Rolling nightly from main's current tip.
+
+            **Not a stable release** -- for testing recent commits before they're
+            promoted into a tagged Draft Release (0.4.4, 0.5.0, etc.).
+
+            Each new push to main replaces this release. Tagged releases on the
+            Releases page remain the stable channel.
+
+            **Commit:** [`${{ steps.stamp.outputs.sha }}`](https://github.com/${{ github.repository }}/commit/${{ github.sha }})
+            **Built:** ${{ steps.stamp.outputs.date }}
+
+            Zondision runtime (ZimoAdapter.dll + 3DS_SDK.dll + jsoncpp.dll) and
+            SR-Native are not included -- their SDKs live on local build PCs only.
+          files: ${{ steps.pack.outputs.zip }}
+          prerelease: true
+          draft: false
+          make_latest: 'false'
+          target_commitish: ${{ github.sha }}
