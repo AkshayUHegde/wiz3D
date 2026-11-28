@@ -350,14 +350,18 @@ void CompositePresent(DeviceData* d, VkQueue queue, VkPresentInfoKHR* info, std:
         VkImage leftSrc  = sc.scratch;
         VkImage rightSrc = gInfo.Input.StereoActive ? sib : sc.scratch;
 
-        // Compute rail: Full-SBS, Half/Full-TAB, Anaglyph, Row/Column Interleaved, Checkerboard.
-        // Half-SBS (1) and Zondision (13, which rides Half-SBS) stay on the fragment-shader blit
-        // path below for zero-regression on the common case. Full-SBS (2) and Full-TAB (4) use
-        // the same pixel math as their Half counterparts -- the "Full" is a game-side resolution
-        // choice (user picks a half-width or half-height mode in-game), not a wrapper concern.
+        // Compute rail: Half/Full-SBS, Half/Full-TAB, Anaglyph, Row/Column Interleaved,
+        // Checkerboard. Shader cases 1u/2u share the same Half-SBS pixel math (Full is a game-
+        // side resolution choice). Half-SBS was fragment-only until 0.4.4; it now goes through
+        // compute too so games with compute-only presents (Wolf II / Youngblood-class engines)
+        // can produce stereo instead of the left-eye-only fallback. If dispatch fails for any
+        // reason the fragment blit path below still runs.
+        // Zondision (13, which rides Half-SBS) is not in the gate itself -- its own tick runs
+        // elsewhere and the on-screen image is just the Half-SBS compute output by that point.
         const uint32_t outMode = (uint32_t)gInfo.OutputMode;
-        const bool computeRailMode = (outMode == 2u || outMode == 3u || outMode == 4u ||
-                                      outMode == 5u || outMode == 6u || outMode == 7u || outMode == 8u);
+        const bool computeRailMode = (outMode == 1u || outMode == 2u || outMode == 3u || outMode == 4u ||
+                                      outMode == 5u || outMode == 6u || outMode == 7u || outMode == 8u ||
+                                      outMode == 13u);  // Zondision rides Half-SBS on-screen
         if (computeRailMode && CompositeComputeDispatch(d, cb, img, leftSrc, rightSrc,
                                                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, (uint32_t)w, (uint32_t)h, outMode))
         {

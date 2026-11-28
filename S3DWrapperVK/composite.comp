@@ -14,12 +14,14 @@
 //   OUTMODE_COLUMN_INTERLEAVED  = 7   (per-texel: even cols L, odd cols R)
 //   OUTMODE_CHECKERBOARD        = 8   (per-texel: checker pick)
 //
+// Also handled (same pixel math as a listed mode, dispatched the same way):
+//   OUTMODE_ZONDISION           = 13  (Half-SBS on-screen; Zondision SDK tick runs out-of-band)
+//   OUTMODE_STEREO_MIRROR       = 10  (Half-SBS variant: right eye horizontally flipped)
+//
 // Not here (external SDK rails or deferred):
 //   OUTMODE_SR_WEAVE            = 9   (SR SDK via D3D11 interop; Weave.cpp)
-//   OUTMODE_ZONDISION           = 13  (ZimoAdapter.dll + Zondision 3DS SDK; ZondisionVK.cpp)
-//   OUTMODE_3DVISION_GLASSES    = 11  (NV3D-Lib via D3D11 interop; needs Vulkan interop extension)
-//   OUTMODE_KATANGA             = 12  (shared DX11 texture)
-//   OUTMODE_STEREO_MIRROR       = 10  (secondary swapchain)
+//   OUTMODE_3DVISION_GLASSES    = 11  (NV3D-Lib via D3D11 interop; ThreeDVisionVK.cpp)
+//   OUTMODE_KATANGA             = 12  (shared DX11 texture; KatangaVK.cpp)
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
@@ -79,8 +81,9 @@ void main()
 
     switch (u.mode)
     {
-    case 1u: // OUTMODE_HALF_SIDE_BY_SIDE
-    case 2u: // OUTMODE_FULL_SIDE_BY_SIDE (identical shader; Full is a game-side resolution choice)
+    case 1u:  // OUTMODE_HALF_SIDE_BY_SIDE
+    case 2u:  // OUTMODE_FULL_SIDE_BY_SIDE (identical shader; Full is a game-side resolution choice)
+    case 13u: // OUTMODE_ZONDISION (rides Half-SBS on screen; Zondision display weaves the SDK side)
     {
         uint half_ = u.dstSize.x >> 1u;
         bool right = px.x >= half_;
@@ -88,6 +91,24 @@ void main()
         vec2 uv = vec2((float(lx) + 0.5) / float(half_), (float(px.y) + 0.5) / float(u.dstSize.y));
         bool pickRight = (u.swapEyes != 0u) ? !right : right;
         if (u.stereoOn == 0u) pickRight = false;   // left-only: both halves from left
+        result = sampleHalfSbs(pickRight, uv);
+        break;
+    }
+
+    case 10u: // OUTMODE_STEREO_MIRROR
+    {
+        // Passive dual-projector stereo: output Half-SBS with the right eye horizontally
+        // flipped so a projector pair with orthogonal polarisers through a mirror rig can
+        // show the right eye without software reversal. Single-monitor viewers still get
+        // a readable left half.
+        uint half_ = u.dstSize.x >> 1u;
+        bool right = px.x >= half_;
+        uint lx = right ? (px.x - half_) : px.x;
+        // H-flip for the right eye half: sample from (half_-1 - lx) instead of lx.
+        if (right) lx = (half_ - 1u) - lx;
+        vec2 uv = vec2((float(lx) + 0.5) / float(half_), (float(px.y) + 0.5) / float(u.dstSize.y));
+        bool pickRight = (u.swapEyes != 0u) ? !right : right;
+        if (u.stereoOn == 0u) pickRight = false;
         result = sampleHalfSbs(pickRight, uv);
         break;
     }
