@@ -1058,6 +1058,14 @@ bool ThreeDVisionFrame(DeviceData* d, SwapchainInfo& sc, VkQueue queue, uint32_t
                        VkSemaphore* outDone);
 void ThreeDVisionShutdown(DeviceData* d);
 
+// Laser-sight overlay (LaserSightVK.cpp): procedural crosshair compute
+// dispatch, gated on gInfo.Input.LaserSightEnable, hooked alongside OSD.
+// dst must be in TRANSFER_DST_OPTIMAL before + ends in TRANSFER_DST_OPTIMAL
+// so OSD (which also expects TRANSFER_DST) and the final PRESENT_SRC_KHR
+// transition both see the right layout.
+void LaserSightDraw(DeviceData* d, VkCommandBuffer cb, VkImage dst, uint32_t w, uint32_t h, uint32_t outputMode);
+void LaserSightDestroy(DeviceData* d);
+
 // Katanga output through a VK->D3D11 KMT-shared SBS texture (KatangaVK.cpp).
 // Each frame: wait Katanga's setup mutex, copy both eyes into the shared SBS
 // halves, WAIT the submit fence (pure-mutex protocol has no better sync),

@@ -672,6 +672,7 @@ static VKAPI_ATTR void VKAPI_CALL Hook_DestroyDevice(VkDevice device, const VkAl
     }
     ThreeDVisionShutdown(d);
     KatangaShutdown(d);
+    LaserSightDestroy(d);
     d->DestroyDevice(device, pAllocator);
     Log("  device destroyed\n");
     ::wiz3d::ZondisionShutdown();

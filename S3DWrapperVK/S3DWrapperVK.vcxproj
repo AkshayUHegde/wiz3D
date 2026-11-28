@@ -127,6 +127,7 @@
     <ClCompile Include="CompositeCompute.cpp" />
     <ClCompile Include="ThreeDVisionVK.cpp" />
     <ClCompile Include="KatangaVK.cpp" />
+    <ClCompile Include="LaserSightVK.cpp" />
     <ClCompile Include="OSDRendererVK.cpp" />
     <ClCompile Include="ScreenshotVK.cpp" />
     <ClCompile Include="ProfileVK.cpp" />

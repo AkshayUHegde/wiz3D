@@ -416,6 +416,9 @@ void CompositePresent(DeviceData* d, VkQueue queue, VkPresentInfoKHR* info, std:
         // the status strip / FPS counter / hotkey card through the same shader. Simpler
         // state transition rules too: the main path's dst is already in TRANSFER_DST,
         // which is what OsdDrawCompute expects both before and after.
+        // Laser-sight runs BEFORE OSD so the OSD's status strip overlays the crosshair,
+        // not the other way around.
+        LaserSightDraw(d, cb, img, (uint32_t)w, (uint32_t)h, (uint32_t)gInfo.OutputMode);
         OsdDrawCompute(d, cb, img, sc.ci.imageFormat, (uint32_t)w, (uint32_t)h);
 
         VkImageMemoryBarrier post[2] = {
