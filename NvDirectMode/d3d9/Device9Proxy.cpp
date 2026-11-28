@@ -86,6 +86,7 @@ Device9Proxy::Device9Proxy(IDirect3DDevice9* real, bool isEx)
     , m_compositePS_Checker(nullptr)
     , m_compositePS_Anaglyph(nullptr)
     , m_compositePS_Anaglyph_Trioviz(nullptr)
+    , m_compositePS_Mirror(nullptr)
     , m_compositeVB(nullptr)
     , m_compositeDecl(nullptr)
     , m_shadersFailed(false)
@@ -139,6 +140,7 @@ void Device9Proxy::ReleaseShaderPipeline()
     if (m_compositeVB)          { m_compositeVB->Release();          m_compositeVB = nullptr; }
     if (m_compositePS_Anaglyph) { m_compositePS_Anaglyph->Release(); m_compositePS_Anaglyph = nullptr; }
     if (m_compositePS_Anaglyph_Trioviz) { m_compositePS_Anaglyph_Trioviz->Release(); m_compositePS_Anaglyph_Trioviz = nullptr; }
+    if (m_compositePS_Mirror)   { m_compositePS_Mirror->Release();   m_compositePS_Mirror = nullptr; }
     if (m_compositePS_Checker)  { m_compositePS_Checker->Release();  m_compositePS_Checker = nullptr; }
     if (m_compositePS_Col)      { m_compositePS_Col->Release();      m_compositePS_Col = nullptr; }
     if (m_compositePS_Row)      { m_compositePS_Row->Release();      m_compositePS_Row = nullptr; }
@@ -296,6 +298,18 @@ namespace
         "  return ev < 1 ? L : R;\n"
         "}\n";
 
+    // OutputMode 10 — Stereo Mirror (passive dual-projector rig; right eye
+    // horizontally flipped so the mirror-reflected image comes out correct).
+    const char kCompositePS_Mirror_DX9[] =
+        "sampler leftS  : register(s0);\n"
+        "sampler rightS : register(s1);\n"
+        "float4 main(float4 vPos : VPOS, float2 uv : TEXCOORD0) : COLOR {\n"
+        "  if (uv.x < 0.5)\n"
+        "    return tex2D(leftS,  float2(uv.x * 2.0, uv.y));\n"
+        "  else\n"
+        "    return tex2D(rightS, float2(1.0 - (uv.x - 0.5) * 2.0, uv.y));\n"
+        "}\n";
+
     // Anaglyph: 6 PS constants (c0..c5) carry the colour-method matrix rows
     // (xyz used; w padded). SetPixelShaderConstantF uploads 6 float4s from
     // UpdateAnaglyphConsts() at composite time.
@@ -423,6 +437,8 @@ bool Device9Proxy::EnsureShaderPipeline()
         ok = ok && CompilePS(kCompositePS_Anaglyph_DX9,sizeof(kCompositePS_Anaglyph_DX9)- 1, "ps_anaglyph", m_real, &m_compositePS_Anaglyph);
     if (!m_compositePS_Anaglyph_Trioviz)
         CompilePS(kCompositePS_Anaglyph_Trioviz_DX9, sizeof(kCompositePS_Anaglyph_Trioviz_DX9) - 1, "ps_anaglyph_trioviz", m_real, &m_compositePS_Anaglyph_Trioviz);
+    if (!m_compositePS_Mirror)
+        CompilePS(kCompositePS_Mirror_DX9, sizeof(kCompositePS_Mirror_DX9) - 1, "ps_mirror", m_real, &m_compositePS_Mirror);
     if (!ok) { m_shadersFailed = true; return false; }
 
     LOG_VERBOSE("  d3d9 EnsureShaderPipeline: OK\n");
@@ -502,12 +518,15 @@ bool Device9Proxy::RunShaderComposite(int mode)
     bool needsAnaglyph = false;
     switch (mode)
     {
-        case 5: ps = (NvDM_AnaglyphColour() == 3 && m_compositePS_Anaglyph_Trioviz)
-                     ? m_compositePS_Anaglyph_Trioviz : m_compositePS_Anaglyph;
-                needsAnaglyph = true; break;
-        case 6: ps = m_compositePS_Row;      break;
-        case 7: ps = m_compositePS_Col;      break;
-        case 8: ps = m_compositePS_Checker;  break;
+        case 5:  ps = (NvDM_AnaglyphColour() == 3 && m_compositePS_Anaglyph_Trioviz)
+                      ? m_compositePS_Anaglyph_Trioviz : m_compositePS_Anaglyph;
+                 needsAnaglyph = true; break;
+        case 6:  ps = m_compositePS_Row;      break;
+        case 7:  ps = m_compositePS_Col;      break;
+        case 8:  ps = m_compositePS_Checker;  break;
+        case 10: ps = m_compositePS_Mirror ? m_compositePS_Mirror : nullptr;
+                 if (!ps) { sb->Release(); return false; }
+                 break;
         default: sb->Release(); return false;
     }
 
@@ -526,7 +545,7 @@ bool Device9Proxy::RunShaderComposite(int mode)
     m_real->SetTexture(1, m_rightEyeTex);
     // Point sampling for interleaved/checker (avoids row blending);
     // linear is fine for anaglyph (mode 5 in the unified scheme).
-    DWORD samplerFilter = (mode == 5) ? D3DTEXF_LINEAR : D3DTEXF_POINT;
+    DWORD samplerFilter = (mode == 5 || mode == 10) ? D3DTEXF_LINEAR : D3DTEXF_POINT;
     m_real->SetSamplerState(0, D3DSAMP_MINFILTER, samplerFilter);
     m_real->SetSamplerState(0, D3DSAMP_MAGFILTER, samplerFilter);
     m_real->SetSamplerState(1, D3DSAMP_MINFILTER, samplerFilter);
@@ -804,7 +823,7 @@ void Device9Proxy::CompositeAndPresent()
         RunNV3DGlasses();        // NV3D-Lib shutter publish; same fall-through pattern
     if (mode == 9 && m_leftEyeSurf && m_rightEyeSurf && RunSRWeave())
         return;
-    if (mode >= 5 && mode <= 8 && m_leftEyeSurf && m_rightEyeSurf &&
+    if ((mode == 10 || (mode >= 5 && mode <= 8)) && m_leftEyeSurf && m_rightEyeSurf &&
         RunShaderComposite(mode))
         return;
 

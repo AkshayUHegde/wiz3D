@@ -116,7 +116,7 @@ enum OutputMode {
     OM_COLUMN_INTERLEAVED  = 7,  // Column Interleaved      (alternating vertical columns)
     OM_CHECKERBOARD        = 8,  // Checkerboard            (alternating pixels, DLP projectors)
     OM_SR_WEAVE            = 9,  // Simulated Reality Weave (Leia/Samsung Odyssey Moving Lightfield displays)
-    OM_STEREO_MIRROR       = 10, // Stereo mirror           (reserved; HD3D doesn't implement yet)
+    OM_STEREO_MIRROR       = 10, // Stereo mirror           (passive dual-projector rig; right eye H-flipped)
     OM_3DVISION_GLASSES    = 11, // 0.5.0: NV3D-Lib DIRECT-mode shutter glasses (Vision Restoration coop)
     OM_KATANGA             = 12, // 0.5.0: Katanga shared-texture producer (bo3b's open-source stereo viewer)
 };
@@ -309,6 +309,7 @@ static ID3D11SamplerState*       g_pPointSampler      = nullptr;  // point (inte
 static ID3D11PixelShader*        g_pLineInterleavedPS = nullptr;
 static ID3D11PixelShader*        g_pColInterleavedPS  = nullptr;
 static ID3D11PixelShader*        g_pCheckerboardPS    = nullptr;
+static ID3D11PixelShader*        g_pMirrorPS          = nullptr;  // OM_STEREO_MIRROR
 static ID3D11PixelShader*        g_pAnaglyphPS        = nullptr;
 static ID3D11PixelShader*        g_pAnaglyphTriovizPS = nullptr; // TriOviz variant with blend_RGB suppression
 static ID3D11Buffer*             g_pAnaglyphCB        = nullptr;
@@ -389,6 +390,7 @@ static void ReleaseCompositorResources()
     if (g_pLineInterleavedPS) { g_pLineInterleavedPS->Release(); g_pLineInterleavedPS = nullptr; }
     if (g_pColInterleavedPS)  { g_pColInterleavedPS->Release();  g_pColInterleavedPS  = nullptr; }
     if (g_pCheckerboardPS)    { g_pCheckerboardPS->Release();    g_pCheckerboardPS    = nullptr; }
+    if (g_pMirrorPS)          { g_pMirrorPS->Release();          g_pMirrorPS          = nullptr; }
     if (g_pAnaglyphPS)        { g_pAnaglyphPS->Release();        g_pAnaglyphPS        = nullptr; }
     if (g_pAnaglyphTriovizPS) { g_pAnaglyphTriovizPS->Release(); g_pAnaglyphTriovizPS = nullptr; }
     if (g_pAnaglyphCB)        { g_pAnaglyphCB->Release();        g_pAnaglyphCB        = nullptr; }
@@ -479,6 +481,19 @@ static const char s_PSCheckerboard[] =
     "  bool ev=fmod(floor(pos.x)+floor(pos.y),2)<1;" // checkerboard parity
     "  bool sl=(swap<0.5);"
     "  return (ev==sl)?L:R;"
+    "}";
+
+// OutputMode 10 -- Stereo Mirror (passive dual-projector rig; right eye H-flipped).
+// Shadow layout: top half = left eye, bottom half = right eye (T&B). Full-screen draw.
+static const char s_PSMirror[] =
+    "Texture2D<float4> src:register(t0);SamplerState smp:register(s0);"
+    "cbuffer CB:register(b0){float swap;float uvScl;float2 pad;};"
+    "float4 PSMain(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target{"
+    "  bool right=(uv.x>=0.5);"
+    "  float localU=right?(1.0-(uv.x-0.5)*2.0):(uv.x*2.0);"
+    "  bool pickRight=(swap<0.5)?right:!right;"
+    "  float sy=pickRight?(uv.y*0.5+0.5):(uv.y*0.5);"
+    "  return src.Sample(smp,float2(localU,sy));"
     "}";
 
 // Anaglyph shader: two 3x3 colour matrices (left-eye, right-eye) stored as 6 float4 rows in CB slot 2.
@@ -766,6 +781,7 @@ static bool EnsureShaders()
     CompilePS(s_PSLineInterleaved, &g_pLineInterleavedPS);
     CompilePS(s_PSColInterleaved,  &g_pColInterleavedPS);
     CompilePS(s_PSCheckerboard,    &g_pCheckerboardPS);
+    CompilePS(s_PSMirror,          &g_pMirrorPS);
     CompilePS(s_PSAnaglyph,        &g_pAnaglyphPS);
     CompilePS(s_PSAnaglyph_Trioviz, &g_pAnaglyphTriovizPS);
 
@@ -2036,6 +2052,7 @@ static HRESULT STDMETHODCALLTYPE HookedPresent(IDXGISwapChain* pSC, UINT SyncInt
     bool interleavedMode = (g_OutputMode == OM_ROW_INTERLEAVED ||
                             g_OutputMode == OM_COLUMN_INTERLEAVED  ||
                             g_OutputMode == OM_CHECKERBOARD);
+    bool mirrorMode      = (g_OutputMode == OM_STEREO_MIRROR);
     bool anaglyphMode    = (g_OutputMode == OM_ANAGLYPH);
     bool srWeaveMode     = (g_OutputMode == OM_SR_WEAVE);
     bool katangaMode     = (g_OutputMode == OM_KATANGA);
@@ -2176,6 +2193,24 @@ static HRESULT STDMETHODCALLTYPE HookedPresent(IDXGISwapChain* pSC, UINT SyncInt
             // Restore default PS/sampler (full state restore happens at Present end)
             g_pContext->PSSetShader(g_pPS, nullptr, 0);
             g_pContext->PSSetSamplers(0, 1, &g_pSampler);
+        }
+    }
+    else if (mirrorMode)
+    {
+        // Single full-screen draw; right-eye half horizontally flipped. Linear
+        // sampling is fine -- half-width eyes have no per-pixel parity concern.
+        if (g_pMirrorPS)
+        {
+            D3D11_VIEWPORT vp = {};
+            vp.Width    = static_cast<float>(W);
+            vp.Height   = static_cast<float>(H);
+            vp.MaxDepth = 1.0f;
+            g_pContext->RSSetViewports(1, &vp);
+            g_pContext->PSSetShader(g_pMirrorPS, nullptr, 0);
+            UpdateCB(crosseyed ? 1.0f : 0.0f);
+            g_pContext->PSSetConstantBuffers(0, 1, &g_pCB);
+            g_pContext->Draw(3, 0);
+            g_pContext->PSSetShader(g_pPS, nullptr, 0);
         }
     }
     else if (tabMode)

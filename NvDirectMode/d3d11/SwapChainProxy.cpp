@@ -99,6 +99,23 @@ const char kCompositePS_TB[] =
     "    return rightTex.Sample(sLinear, float2(i.uv.x, (i.uv.y - 0.5) * 2.0));\n"
     "}\n";
 
+// OutputMode 10 -- Stereo Mirror (passive dual-projector rig). Same half-width-per-eye
+// layout as Half-SBS, but the right-eye half is horizontally flipped so a pair of
+// projectors with orthogonal polarisers through a mirror shows a correctly-oriented
+// right eye without software reversal. Single-monitor viewers still get a readable
+// left half and a mirror-image right half.
+const char kCompositePS_Mirror[] =
+    "Texture2D leftTex  : register(t0);\n"
+    "Texture2D rightTex : register(t1);\n"
+    "SamplerState sLinear : register(s0);\n"
+    "struct VS_OUT { float4 pos : SV_Position; float2 uv : TEXCOORD0; };\n"
+    "float4 main(VS_OUT i) : SV_Target {\n"
+    "  if (i.uv.x < 0.5)\n"
+    "    return leftTex.Sample(sLinear, float2(i.uv.x * 2.0, i.uv.y));\n"
+    "  else\n"
+    "    return rightTex.Sample(sLinear, float2(1.0 - (i.uv.x - 0.5) * 2.0, i.uv.y));\n"
+    "}\n";
+
 // OutputMode 6 — Row Interleaved (passive 3D TVs, FPR LG/Vizio panels).
 // Each eye is its own logical-size texture so the sample is straight uv;
 // even rows display LEFT eye, odd rows display RIGHT. Use point sampling
@@ -265,6 +282,7 @@ SwapChainProxy::SwapChainProxy(IDXGISwapChain* real, Device11Proxy* parent)
     , m_lastSeenEye(NvDirectMode::kEyeMono)
     , m_magicHeaderActive(false)
     , m_compositeVS(nullptr)
+    , m_compositePS_Mirror(nullptr)
     , m_compositePS_SBS(nullptr)
     , m_compositePS_TB(nullptr)
     , m_compositePS_Row(nullptr)
@@ -357,6 +375,7 @@ void SwapChainProxy::ReleaseCompositePipeline()
     if (m_compositePS_Col)       { m_compositePS_Col->Release();       m_compositePS_Col = nullptr; }
     if (m_compositePS_Row)       { m_compositePS_Row->Release();       m_compositePS_Row = nullptr; }
     if (m_compositePS_TB)        { m_compositePS_TB->Release();        m_compositePS_TB = nullptr; }
+    if (m_compositePS_Mirror)    { m_compositePS_Mirror->Release();    m_compositePS_Mirror = nullptr; }
     if (m_compositePS_SBS)       { m_compositePS_SBS->Release();       m_compositePS_SBS = nullptr; }
     if (m_compositeVS)           { m_compositeVS->Release();           m_compositeVS = nullptr; }
 }
@@ -665,6 +684,7 @@ bool SwapChainProxy::EnsureCompositeShaders()
     ID3DBlob* psCheckerBlob = nullptr;
     ID3DBlob* psAnaglyphBlob = nullptr;
     ID3DBlob* psAnaglyphTriovizBlob = nullptr;
+    ID3DBlob* psMirrorBlob = nullptr;
     bool ok = true;
     ok = ok && CompileShader(kCompositeVS,                sizeof(kCompositeVS) - 1,                "vs", "vs_4_0", &vsBlob);
     ok = ok && CompileShader(kCompositePS_SBS,            sizeof(kCompositePS_SBS) - 1,            "ps", "ps_4_0", &psSbsBlob);
@@ -675,6 +695,8 @@ bool SwapChainProxy::EnsureCompositeShaders()
     ok = ok && CompileShader(kCompositePS_Anaglyph,       sizeof(kCompositePS_Anaglyph) - 1,       "ps", "ps_4_0", &psAnaglyphBlob);
     // TriOviz variant is non-critical — failure is tolerated (falls back to standard anaglyph)
     CompileShader(kCompositePS_Anaglyph_Trioviz, sizeof(kCompositePS_Anaglyph_Trioviz) - 1, "ps", "ps_4_0", &psAnaglyphTriovizBlob);
+    // Mirror variant is non-critical — failure is tolerated (falls back to SBS when selected)
+    CompileShader(kCompositePS_Mirror, sizeof(kCompositePS_Mirror) - 1, "ps", "ps_4_0", &psMirrorBlob);
     if (!ok)
     {
         LOG_VERBOSE("  EnsureCompositeShaders: D3DCompile failed\n");
@@ -685,6 +707,7 @@ bool SwapChainProxy::EnsureCompositeShaders()
         if (psColBlob)      psColBlob->Release();
         if (psCheckerBlob)  psCheckerBlob->Release();
         if (psAnaglyphBlob) psAnaglyphBlob->Release();
+        if (psMirrorBlob)   psMirrorBlob->Release();
         return false;
     }
 
@@ -705,9 +728,12 @@ bool SwapChainProxy::EnsureCompositeShaders()
         hr = dev->CreatePixelShader(psAnaglyphBlob->GetBufferPointer(), psAnaglyphBlob->GetBufferSize(), nullptr, &m_compositePS_Anaglyph);
     if (psAnaglyphTriovizBlob && !m_compositePS_Anaglyph_Trioviz)
         dev->CreatePixelShader(psAnaglyphTriovizBlob->GetBufferPointer(), psAnaglyphTriovizBlob->GetBufferSize(), nullptr, &m_compositePS_Anaglyph_Trioviz);
+    if (psMirrorBlob && !m_compositePS_Mirror)
+        dev->CreatePixelShader(psMirrorBlob->GetBufferPointer(), psMirrorBlob->GetBufferSize(), nullptr, &m_compositePS_Mirror);
     vsBlob->Release(); psSbsBlob->Release(); psTbBlob->Release();
     psRowBlob->Release(); psColBlob->Release(); psCheckerBlob->Release(); psAnaglyphBlob->Release();
     if (psAnaglyphTriovizBlob) psAnaglyphTriovizBlob->Release();
+    if (psMirrorBlob) psMirrorBlob->Release();
     if (FAILED(hr)) { ReleaseCompositePipeline(); return false; }
 
     if (!m_anaglyphCB)
@@ -1202,6 +1228,8 @@ bool SwapChainProxy::RunCompositePass()
         case 7:         ps = m_compositePS_Col;       modeTag = "ColInterl";    sampler = m_compositeSamplerPoint; break;
         case 8:         ps = m_compositePS_Checker;   modeTag = "Checkerboard"; sampler = m_compositeSamplerPoint; break;
         case 9:         ps = m_compositePS_SBS;       modeTag = "SBS (SR-fallback)"; break;
+        case 10:        ps = m_compositePS_Mirror ? m_compositePS_Mirror : m_compositePS_SBS;
+                        modeTag = m_compositePS_Mirror ? "Mirror" : "SBS (Mirror-fallback)"; break;
         default:        ps = m_compositePS_SBS;       modeTag = "SBS (fallback)";    break;
     }
     if (needsAnaglyphCB) UpdateAnaglyphCB();
