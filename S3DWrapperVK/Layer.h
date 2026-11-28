@@ -1038,9 +1038,20 @@ void ScreenshotDestroy(DeviceData* d);
 // (ThreeDVisionVK.cpp). Each frame copies left/right eyes into NV3DLib's
 // shared SBS image, signals a timeline semaphore, and the lib's D3D9Ex +
 // NvAPI side does the DXGI stereo present. Needs R418/R425-era drivers.
+//
+// Contract: ThreeDVisionFrame submits its own command buffer (sc.cmds[idx])
+// with TRANSFER_SRC transitions on img/sib, CmdCopyImage of both eyes into
+// the imported SBS halves, and a transition of img back to PRESENT_SRC_KHR
+// so the caller's QueuePresent still accepts the swapchain image. On success
+// it signals the swapchain's per-image binary semaphore (sc.done[idx]) and
+// returns it via outDone for the caller to add to outWait. Also signals its
+// own timeline semaphore and calls iface->Present(timelineValue) so the
+// NV3DLib side flips the stereo pair on the monitor.
+struct SwapchainInfo;
 bool ThreeDVisionSelected();
-bool ThreeDVisionFrame(DeviceData* d, VkCommandBuffer cb, VkQueue queue,
-                       VkImage left, VkImage right, uint32_t w, uint32_t h);
+bool ThreeDVisionFrame(DeviceData* d, SwapchainInfo& sc, VkQueue queue, uint32_t idx,
+                       VkImage left, VkImage right, uint32_t w, uint32_t h,
+                       VkSemaphore* outDone);
 void ThreeDVisionShutdown(DeviceData* d);
 
 // SR weave through a private D3D11 device and shared textures (Weave.cpp).

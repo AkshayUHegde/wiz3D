@@ -42,7 +42,7 @@ namespace wiz3d { namespace vk {
 // OUTMODE_3DVISION_GLASSES falls back to Half-SBS on screen; user still sees
 // stereo, just not driven through shutter glasses.
 bool ThreeDVisionSelected() { return false; }
-bool ThreeDVisionFrame(DeviceData*, VkCommandBuffer, VkQueue, VkImage, VkImage, uint32_t, uint32_t) { return false; }
+bool ThreeDVisionFrame(DeviceData*, SwapchainInfo&, VkQueue, uint32_t, VkImage, VkImage, uint32_t, uint32_t, VkSemaphore*) { return false; }
 void ThreeDVisionShutdown(DeviceData*) {}
 }} // close namespaces for the stub path
 #else
@@ -69,6 +69,7 @@ struct ThreeDVisionState
     // Timeline semaphore imported from NV3DLib's D3D11 fence.
     VkSemaphore          sigSem = VK_NULL_HANDLE;
     uint64_t             nextSemValue = 1;   // monotonically increasing; 0 is the initial value
+    bool                 sbsLayoutKnown = false;   // false on first touch (UNDEFINED), true thereafter (TRANSFER_DST)
 };
 
 ThreeDVisionState& State()
@@ -213,34 +214,116 @@ bool EnsureReady(DeviceData* d, uint32_t gameW, uint32_t gameH)
 
 } // namespace
 
-// Public entry. Session A (this cycle): EnsureReady fires on first call so we
-// know end-to-end whether the NV3DLib init + VkImage/VkSemaphore import works
-// on the user's driver. Session B (next cycle): implement the actual per-
-// frame copy + Present path. Until then the function returns false so the
-// caller falls through to Half-SBS on-screen (the user still sees stereo).
-//
-// The per-frame work left for Session B needs its own VkCommandPool + ring of
-// transient command buffers owned by ThreeDVisionState -- the caller's `cb`
-// is already being submitted by Composite.cpp's main flow, so stacking our
-// copies on top of it would double-submit. A cleaner approach is an isolated
-// cb lifecycle like Weave.cpp's, which we model after when we pick this up.
-bool ThreeDVisionFrame(DeviceData* d, VkCommandBuffer /*cb*/, VkQueue /*queue*/,
-                       VkImage left, VkImage right, uint32_t w, uint32_t h)
+namespace {
+
+VkImageMemoryBarrier Barrier(VkImage img, VkImageLayout from, VkImageLayout to,
+                             VkAccessFlags srcA, VkAccessFlags dstA)
 {
-    if (!d || !left || !right || !w || !h) return false;
-    // Trigger init (+ log result) so users on R418/R425 shutter-glass setups
-    // can tell whether their driver is capable of this path from the log
-    // alone, even before the present-side plumbing lands.
+    VkImageMemoryBarrier b = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+    b.srcAccessMask = srcA;
+    b.dstAccessMask = dstA;
+    b.oldLayout = from;
+    b.newLayout = to;
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = img;
+    b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    return b;
+}
+
+} // namespace
+
+// Per-frame path. Reuses the swapchain's per-image command buffer + fence +
+// done semaphore (same pool WeaveFrame uses) so we don't need our own
+// command-pool ring. One VkQueueSubmit signals both the swapchain binary
+// semaphore (for the caller's QueuePresent) and our imported timeline
+// semaphore (for NV3DLib's Present).
+bool ThreeDVisionFrame(DeviceData* d, SwapchainInfo& sc, VkQueue queue, uint32_t idx,
+                       VkImage left, VkImage right, uint32_t w, uint32_t h,
+                       VkSemaphore* outDone)
+{
+    if (!d || !left || !right || !w || !h || !outDone) return false;
     if (!EnsureReady(d, w, h)) return false;
-    // Scaffold-return: caller falls through to Half-SBS on-screen. The user
-    // sees stereo -- just not driven through shutter glasses yet.
-    static bool s_logged = false;
-    if (!s_logged)
-    {
-        s_logged = true;
-        Log("3DVision: init succeeded; per-frame present path pending (Session B). Falling through to Half-SBS on-screen for this run.\n");
-    }
-    return false;
+
+    ThreeDVisionState& s = State();
+
+    // SwapEyes: Composite.cpp's fragment path swaps at C++ level; do the same here.
+    VkImage lsrc = left;
+    VkImage rsrc = gInfo.Input.StereoActive ? right : left;   // mono: both halves from left
+    if (gInfo.Input.SwapEyes && gInfo.Input.StereoActive) { VkImage t = lsrc; lsrc = rsrc; rsrc = t; }
+
+    d->WaitForFences(d->device, 1, &sc.fences[idx], VK_TRUE, UINT64_MAX);
+    d->ResetFences(d->device, 1, &sc.fences[idx]);
+
+    VkCommandBuffer cb = sc.cmds[idx];
+    VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (d->BeginCommandBuffer(cb, &bi) != VK_SUCCESS) return false;
+
+    // Per-eye-image: PRESENT_SRC -> TRANSFER_SRC; left and sibling.
+    // SBS import: first touch picks it up from UNDEFINED, subsequent from TRANSFER_DST.
+    VkImageMemoryBarrier pre[3] = {
+        Barrier(lsrc, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT),
+        Barrier(rsrc, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT),
+        Barrier(s.sbsImg, s.sbsLayoutKnown ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT),
+    };
+    // lsrc==rsrc in the mono / sibling-missing path: the Vulkan validation layers call
+    // overlapping identical image transitions a hazard, so skip the duplicate.
+    uint32_t preCount = (lsrc == rsrc) ? 2u : 3u;
+    if (preCount == 2u) pre[1] = pre[2];
+    d->CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                          0, 0, nullptr, 0, nullptr, preCount, pre);
+
+    // Left eye -> [0..w), right eye -> [w..2w) of the SBS image.
+    VkImageCopy copyL = {};
+    copyL.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+    copyL.dstSubresource = copyL.srcSubresource;
+    copyL.srcOffset = { 0, 0, 0 };
+    copyL.dstOffset = { 0, 0, 0 };
+    copyL.extent    = { w, h, 1 };
+    d->CmdCopyImage(cb, lsrc, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    s.sbsImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copyL);
+
+    VkImageCopy copyR = copyL;
+    copyR.dstOffset = { (int32_t)w, 0, 0 };
+    d->CmdCopyImage(cb, rsrc, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    s.sbsImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copyR);
+    s.sbsLayoutKnown = true;
+
+    // Transition img back to PRESENT_SRC_KHR so the caller's QueuePresent accepts it.
+    // The content is the game's left eye; monitor shows that (3D Vision shutter is the real display).
+    VkImageMemoryBarrier post = Barrier(lsrc, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                                        VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_MEMORY_READ_BIT);
+    d->CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                          0, 0, nullptr, 0, nullptr, 1, &post);
+
+    if (d->EndCommandBuffer(cb) != VK_SUCCESS) return false;
+
+    // Submit: signal both the swapchain's binary semaphore (for QueuePresent ordering)
+    // and our imported timeline semaphore (for NV3DLib to flip the stereo pair).
+    const uint64_t signalValue = s.nextSemValue++;
+    VkSemaphore signals[2] = { sc.done[idx], s.sigSem };
+    uint64_t signalValues[2] = { 0, signalValue };   // binary semaphore value is ignored
+
+    VkTimelineSemaphoreSubmitInfo tsi = { VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO };
+    tsi.signalSemaphoreValueCount = 2;
+    tsi.pSignalSemaphoreValues = signalValues;
+
+    VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
+    si.pNext = &tsi;
+    si.commandBufferCount = 1;
+    si.pCommandBuffers = &cb;
+    si.signalSemaphoreCount = 2;
+    si.pSignalSemaphores = signals;
+
+    VkResult vr = d->QueueSubmit(queue, 1, &si, sc.fences[idx]);
+    if (vr != VK_SUCCESS) { Log("3DVision: QueueSubmit failed %d\n", vr); return false; }
+
+    HRESULT hr = s.iface->Present(signalValue);
+    if (FAILED(hr)) { Log("3DVision: iface->Present hr=0x%08X\n", (unsigned)hr); /* don't fail: Vulkan side already committed */ }
+
+    *outDone = sc.done[idx];
+    return true;
 }
 
 bool ThreeDVisionSelected()
