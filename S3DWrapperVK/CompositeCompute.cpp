@@ -28,6 +28,7 @@
 #include "Layer.h"
 #include "ProfileVK.h"
 #include "../S3DAPI/GlobalData.h"
+#include "../NvDirectMode/anaglyph_matrices.h"   // shared 4x7 colour x method table
 #include <cstring>
 #include <vector>
 
@@ -49,8 +50,15 @@ struct CompositePush
     uint32_t pad0;
     uint32_t dstW;
     uint32_t dstH;
+    // 6 vec4 rows of anaglyph matrix coefficients (xyz used, w ignored).
+    // Filled from the 4x7 table in NvDirectMode/anaglyph_matrices.h for mode
+    // 5; other modes leave these zeroed. SwapEyes is baked in here by
+    // swapping the lR/lG/lB with rR/rG/rB rows, matching HD3D / NDM semantics.
+    float    anaLR[4], anaLG[4], anaLB[4];
+    float    anaRR[4], anaRG[4], anaRB[4];
 };
 static_assert(sizeof(CompositePush) <= 128, "push constant block must fit the Vulkan 128-byte guaranteed minimum");
+static_assert(sizeof(CompositePush) == 128, "push constant block should fill the 128-byte budget exactly");
 
 constexpr uint32_t kPoolSize = 32;    // enough to cover frame-in-flight churn without recycling same frame
 
@@ -355,6 +363,39 @@ bool CompositeComputeDispatch(DeviceData* d, VkCommandBuffer cb, VkImage dst, Vk
     push.pad0 = 0;
     push.dstW = w;
     push.dstH = h;
+
+    // Fill the anaglyph matrix only when mode 5 is selected. SwapEyes swaps the
+    // L/R matrix rows here, mirroring HD3D's UpdateAnaglyphCB -- the shader
+    // itself doesn't branch on SwapEyes for anaglyph.
+    if (outputMode == 5u)
+    {
+        int colour = Vk().VKAnaglyphColour;
+        int method = Vk().VKAnaglyphMethod;
+        if (colour < 0 || colour > 3) colour = 0;
+        if (method < 0 || method > 6) method = 0;
+        const auto& m = NvDirectMode::kAnaglyphMatrices[colour][method];
+        const float* rows[6];
+        if (gInfo.Input.SwapEyes && gInfo.Input.StereoActive)
+        {
+            rows[0] = m.rR; rows[1] = m.rG; rows[2] = m.rB;
+            rows[3] = m.lR; rows[4] = m.lG; rows[5] = m.lB;
+        }
+        else
+        {
+            rows[0] = m.lR; rows[1] = m.lG; rows[2] = m.lB;
+            rows[3] = m.rR; rows[4] = m.rG; rows[5] = m.rB;
+        }
+        float* out[6] = { push.anaLR, push.anaLG, push.anaLB,
+                          push.anaRR, push.anaRG, push.anaRB };
+        for (int i = 0; i < 6; ++i)
+        {
+            out[i][0] = rows[i][0];
+            out[i][1] = rows[i][1];
+            out[i][2] = rows[i][2];
+            out[i][3] = 0.0f;
+        }
+    }
+
     d->CmdPushConstants(cb, c->pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
 
     const uint32_t gx = (w + 7u) / 8u;

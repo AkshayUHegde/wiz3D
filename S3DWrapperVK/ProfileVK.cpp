@@ -31,7 +31,8 @@ struct Switch { const char* name; Kind kind; size_t offset; };
 #define F(n) { #n, Kind::Float, offsetof(VkSwitches, n) }
 const Switch kSwitches[] = {
     F(VKSeparationScale), B(VKSkipUnitW), F(VKNearClamp), B(VKDoubleStorageImages), I(VKSiblingBudget), B(VKTileListsLeft),
-    B(VKScreenMarch), I(VKUiTargetMaxPixels), B(VKSmallDrawUnshift), F(VKEdgeCrop), B(VKGprPositionChain),
+    B(VKScreenMarch), I(VKUiTargetMaxPixels), B(VKSmallDrawUnshift), F(VKEdgeCrop),
+    I(VKAnaglyphColour), I(VKAnaglyphMethod), B(VKGprPositionChain),
     B(VKServeFallback), B(VKValidateInverse), B(VKRepointLearnedSets), B(VKEqualPassSelfShift),
     B(VKMaskMatrixSpan), B(VKDoubleArrayImages), B(VKMixedFramebufferMono), B(VKMajorityP11), B(VKChainThroughBitcast),
     B(VKDynamicRendering), B(VKBufferTwins), B(VKFsCameraWindows), B(VKScreenReadVaryings), B(VKDoubleTransferImages),

@@ -27,6 +27,8 @@ struct VkSwitches
     int   VKUiTargetMaxPixels     = 0;      // off-aspect colour targets up to this many pixels stay mono; 0 = none
     bool  VKSmallDrawUnshift      = true;   // non-instanced replay draws of 6 vertices or fewer take the sep=0 set
     float VKEdgeCrop              = 0.0f;   // crop the edge strip the eye shift uncovers, as a multiple of it
+    int   VKAnaglyphColour        = 0;      // 0=Red/Cyan 1=Green/Magenta 2=Amber/Blue 3=TriOviz (OutputMode=5)
+    int   VKAnaglyphMethod        = 0;      // 0=Dubois 1=Compromise 2=Color 3=HalfColor 4=Optimised 5=Grey 6=True
     bool  VKGprPositionChain      = false;  // position chains follow register stores; 4 uniform registers make a matrix
     bool  VKServeFallback         = true;   // matrix-positioned shaders self-shift where the constants path missed
     bool  VKValidateInverse       = true;   // a learned inverse slot is patched only if it inverts this range's P
