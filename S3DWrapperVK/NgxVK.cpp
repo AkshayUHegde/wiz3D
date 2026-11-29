@@ -197,6 +197,166 @@ static UINT64 Hooked_Create1(UINT64 a0, UINT64 a1, UINT64 a2, UINT64 a3, UINT64 
 
 struct NgxScope { NgxScope() { ++t_ngxNest; ++t_foreignCalls; } ~NgxScope() { --t_ngxNest; --t_foreignCalls; } };
 
+// 0.4.5 per-eye MV twin for DLSS-SR.
+// -----------------------------------------------------------------------------
+// The DLSS-SR right-eye feature twin evaluates with the sibling image set
+// (color sibling, depth sibling, MV sibling, ...). Color + depth siblings
+// carry genuine right-eye data (wiz3D replays geometry for the right eye).
+// The MV sibling does NOT: the game produces one MV buffer per frame, and
+// wiz3D's mono-doubled MV sibling is a mirror of the left eye's MV content.
+// So the right-eye temporal reconstruction looks up previous-frame samples
+// at the LEFT eye's pixel positions instead of the right eye's -- which
+// shows up as flicker on moving objects (worse during camera motion where
+// MV magnitudes are large). Reported by Longshot on Zelda OoR Recomp.
+//
+// Fix: before right-eye EvaluateFeature, record a CmdCopyImage into a per-
+// device scratch that reads the game's MV at pixel (X + shiftPx, Y) and
+// writes to pixel (X, Y). Replace the right-eye MotionVectors resource
+// with the scratch view. Constant-convergence shift; depth-aware refinement
+// is a follow-up (task #133 depth version). Assumes source in
+// SHADER_READ_ONLY_OPTIMAL (DLSS's expected input layout); we transition
+// it to TRANSFER_SRC_OPTIMAL + back around the copy.
+//
+// CmdCopyImage preserves format, so a single scratch works across R16G16 /
+// R32G32 / R16G16_SNORM variants. We resize + reallocate on format or
+// extent change.
+
+static bool EnsureMvTwin(DeviceData* d, uint32_t w, uint32_t h, VkFormat fmt)
+{
+    if (d->dlssMvTwinImg && d->dlssMvTwinFmt == fmt && d->dlssMvTwinW == w && d->dlssMvTwinH == h) return true;
+    if (d->dlssMvTwinView) { d->DestroyImageView(d->device, d->dlssMvTwinView, nullptr); d->dlssMvTwinView = VK_NULL_HANDLE; }
+    if (d->dlssMvTwinImg)  { d->DestroyImage(d->device, d->dlssMvTwinImg, nullptr);       d->dlssMvTwinImg  = VK_NULL_HANDLE; }
+    if (d->dlssMvTwinMem)  { d->FreeMemory(d->device, d->dlssMvTwinMem, nullptr);         d->dlssMvTwinMem  = VK_NULL_HANDLE; }
+    d->dlssMvTwinFmt = VK_FORMAT_UNDEFINED; d->dlssMvTwinW = 0; d->dlssMvTwinH = 0;
+
+    VkImageCreateInfo ci = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+    ci.imageType = VK_IMAGE_TYPE_2D;
+    ci.format = fmt;
+    ci.extent = { w, h, 1 };
+    ci.mipLevels = 1;
+    ci.arrayLayers = 1;
+    ci.samples = VK_SAMPLE_COUNT_1_BIT;
+    ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ci.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (d->CreateImage(d->device, &ci, nullptr, &d->dlssMvTwinImg) != VK_SUCCESS) return false;
+
+    VkMemoryRequirements req = {};
+    d->GetImageMemoryRequirements(d->device, d->dlssMvTwinImg, &req);
+    VkPhysicalDeviceMemoryProperties mp = {};
+    d->inst->GetPhysicalDeviceMemoryProperties(d->physDev, &mp);
+    uint32_t typeIdx = UINT32_MAX;
+    for (uint32_t i = 0; i < mp.memoryTypeCount; ++i)
+        if ((req.memoryTypeBits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT))
+            { typeIdx = i; break; }
+    if (typeIdx == UINT32_MAX) return false;
+    VkMemoryAllocateInfo mai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+    mai.allocationSize = req.size;
+    mai.memoryTypeIndex = typeIdx;
+    if (d->AllocateMemory(d->device, &mai, nullptr, &d->dlssMvTwinMem) != VK_SUCCESS) return false;
+    if (d->BindImageMemory(d->device, d->dlssMvTwinImg, d->dlssMvTwinMem, 0) != VK_SUCCESS) return false;
+
+    VkImageViewCreateInfo vci = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+    vci.image = d->dlssMvTwinImg;
+    vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vci.format = fmt;
+    vci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    if (d->CreateImageView(d->device, &vci, nullptr, &d->dlssMvTwinView) != VK_SUCCESS) return false;
+
+    d->dlssMvTwinFmt = fmt; d->dlssMvTwinW = w; d->dlssMvTwinH = h;
+    return true;
+}
+
+// Record barriers + CmdCopyImage into cb. src must be a game-owned 2D single-
+// mip MV image currently in SHADER_READ_ONLY_OPTIMAL (DLSS evaluate's input
+// expectation). shiftPx can be signed: positive means the right eye samples
+// LEFT pixels at (X+shiftPx, Y). Returns true if scratch is populated and
+// ready; false means the twin wasn't produced (format unsupported, extent
+// invalid, shift 0) and the caller should fall back to the sibling.
+static bool RecordMvTwinCopy(DeviceData* d, VkCommandBuffer cb, VkImage src, VkFormat srcFmt,
+                             uint32_t w, uint32_t h, int shiftPx)
+{
+    if (!w || !h || shiftPx == 0) return false;
+    // Only two-component MV formats are supported by DLSS; a passthrough CmdCopyImage
+    // doesn't care about the component count, but we gate to catch unexpected inputs.
+    if (srcFmt != VK_FORMAT_R16G16_SFLOAT && srcFmt != VK_FORMAT_R32G32_SFLOAT &&
+        srcFmt != VK_FORMAT_R16G16_SNORM  && srcFmt != VK_FORMAT_R16G16_UNORM)
+        return false;
+    if (!EnsureMvTwin(d, w, h, srcFmt)) return false;
+
+    const int absShift = shiftPx < 0 ? -shiftPx : shiftPx;
+    if ((uint32_t)absShift >= w) return false;    // shift wider than image: nothing sensible to copy
+    const uint32_t copyW = w - (uint32_t)absShift;
+
+    // Four barriers: src SHADER_READ_ONLY -> TRANSFER_SRC, twin UNDEFINED/OLD -> TRANSFER_DST.
+    VkImageMemoryBarrier pre[2] = {};
+    pre[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    pre[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    pre[0].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    pre[0].oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    pre[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    pre[0].srcQueueFamilyIndex = pre[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    pre[0].image = src;
+    pre[0].subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    pre[1] = pre[0];
+    pre[1].srcAccessMask = 0;
+    pre[1].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    pre[1].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    pre[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    pre[1].image = d->dlssMvTwinImg;
+    d->CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                          VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 2, pre);
+
+    // Clear the strip that won't be covered by the shifted copy to zero (no motion).
+    const VkClearColorValue zero = {};
+    VkImageSubresourceRange all = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    d->CmdClearColorImage(cb, d->dlssMvTwinImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &all);
+
+    // Shifted copy. For positive shiftPx: dst[0..copyW] = src[shiftPx..w].
+    //          for negative shiftPx: dst[-shiftPx..w] = src[0..copyW].
+    VkImageCopy region = {};
+    region.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+    region.dstSubresource = region.srcSubresource;
+    region.srcOffset = { shiftPx > 0 ? shiftPx : 0, 0, 0 };
+    region.dstOffset = { shiftPx > 0 ? 0 : -shiftPx, 0, 0 };
+    region.extent = { copyW, h, 1 };
+    d->CmdCopyImage(cb, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    d->dlssMvTwinImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+
+    // Transition: src back to SHADER_READ_ONLY_OPTIMAL (DLSS evaluate expects
+    // it there), twin -> SHADER_READ_ONLY_OPTIMAL for the DLSS read.
+    VkImageMemoryBarrier post[2] = {};
+    post[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    post[0].srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    post[0].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    post[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    post[0].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    post[0].srcQueueFamilyIndex = post[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    post[0].image = src;
+    post[0].subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    post[1] = post[0];
+    post[1].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    post[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    post[1].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    post[1].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    post[1].image = d->dlssMvTwinImg;
+    d->CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                          0, 0, nullptr, 0, nullptr, 2, post);
+    ++d->statMvTwinDispatched;
+    return true;
+}
+
+void NgxMvTwinDestroy(DeviceData* d)
+{
+    if (!d) return;
+    if (d->dlssMvTwinView) { d->DestroyImageView(d->device, d->dlssMvTwinView, nullptr); d->dlssMvTwinView = VK_NULL_HANDLE; }
+    if (d->dlssMvTwinImg)  { d->DestroyImage(d->device, d->dlssMvTwinImg, nullptr);       d->dlssMvTwinImg  = VK_NULL_HANDLE; }
+    if (d->dlssMvTwinMem)  { d->FreeMemory(d->device, d->dlssMvTwinMem, nullptr);         d->dlssMvTwinMem  = VK_NULL_HANDLE; }
+    d->dlssMvTwinFmt = VK_FORMAT_UNDEFINED; d->dlssMvTwinW = 0; d->dlssMvTwinH = 0;
+}
+
 template <int R>
 static UINT64 Hooked_Evaluate(UINT64 a0, UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4, UINT64 a5, UINT64 a6, UINT64 a7)
 {
@@ -227,6 +387,31 @@ static UINT64 Hooked_Evaluate(UINT64 a0, UINT64 a1, UINT64 a2, UINT64 a3, UINT64
             if (!p || p->Get(kResKeys[i], &v) != 0x1 || !v) continue;
             auto* res = (NgxResourceVK*)v;
             if (res->type != 0) continue;                      // image views only
+
+            // 0.4.5 MotionVectors per-eye twin: the mono sibling has the left's
+            // MVs. Replace with a shifted copy so the right-eye temporal
+            // reconstruction reads MVs at the right eye's pixel positions,
+            // not the left eye's. See RecordMvTwinCopy for the rationale.
+            if (i == 3 && Vk().VKStereoDLSSMvTwin && d->stereoEnabled)
+            {
+                const uint32_t mvW = res->u.img.width;
+                const uint32_t mvH = res->u.img.height;
+                const int shiftPx = (int)(d->lastSep * (float)mvW * 0.5f);
+                if (mvW && mvH && RecordMvTwinCopy(d, (VkCommandBuffer)a0, res->u.img.image,
+                                                   res->u.img.format, mvW, mvH, shiftPx))
+                {
+                    s_right[i] = *res;
+                    s_right[i].u.img.image = d->dlssMvTwinImg;
+                    s_right[i].u.img.view = d->dlssMvTwinView;
+                    leftPtr[i] = v;
+                    present[i] = true;
+                    continue;
+                }
+                // Twin failed (unsupported format, shift 0, ...) -- fall
+                // through to sibling path. Yields the previous flicker,
+                // but no worse than before this fix.
+            }
+
             VkImage sibImg = VK_NULL_HANDLE;
             VkImageView sibView = VK_NULL_HANDLE;
             if (!ImageIsStereo(d, res->u.img.image, &sibImg)) continue;

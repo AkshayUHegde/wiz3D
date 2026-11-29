@@ -68,6 +68,7 @@ struct VkSwitches
     bool  VKOcclusionBothEyes     = false;  // occlusion queries count both eyes through twin pools
     float VKUnitWEpsilon          = 0.001f; // VKSkipUnitW's band around w = 1
     bool  VKStereoDLSS            = true;   // a DLSS-SR feature twin per eye at the NGX boundary (NgxVK.cpp)
+    bool  VKStereoDLSSMvTwin      = true;   // 0.4.5: a per-eye motion-vector twin for the right DLSS-SR evaluate (constant-convergence x-shift copy)
     bool  VKWeaveGpuSync          = true;   // the SR weave's stages wait on the GPU (a shared D3D11 fence), not the CPU
     bool  VKFrameGen              = true;   // DLSS-G over Streamline: both eyes squeezed into one image (FrameGenVK.cpp)
     bool  VKShadowAtlasByShape    = true;   // shadow atlases are picked by shape, not area, and stay mono

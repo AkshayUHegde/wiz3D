@@ -685,6 +685,7 @@ static VKAPI_ATTR void VKAPI_CALL Hook_DestroyDevice(VkDevice device, const VkAl
     ThreeDVisionShutdown(d);
     KatangaShutdown(d);
     LaserSightDestroy(d);
+    NgxMvTwinDestroy(d);
     AutoFocusDestroyAll();
     d->DestroyDevice(device, pAllocator);
     Log("  device destroyed\n");

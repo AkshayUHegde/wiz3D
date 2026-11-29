@@ -237,6 +237,7 @@ namespace wiz3d { namespace vk {
     X(CreateShadersEXT)                          \
     X(DestroyShaderEXT)                          \
     X(CmdBindShadersEXT)                         \
+    X(CreateRayTracingPipelinesKHR)              \
     X(CmdBeginConditionalRenderingEXT)           \
     X(CmdEndConditionalRenderingEXT)             \
     X(CreateBufferView)                          \
@@ -794,6 +795,15 @@ struct DeviceData
     unsigned statSpritePipes = 0;                       // pipelines given a sprite VS's parallax twin
     unsigned statSkipStereoSwapped = 0;                 // 0.4.4: stage modules swapped to .original for <ShaderPatch><SkipStereo/></ShaderPatch> entries
     unsigned statShaderObjectsCreated = 0;              // 0.4.4: VK_EXT_shader_object shaders seen (includes BINARY; ones without SPIR-V still counted)
+    unsigned statRtPipelines = 0;                       // 0.4.4: RT pipelines (vkCreateRayTracingPipelinesKHR) seen -- stages captured via HunterNoteSpirv
+    // 0.4.5 DLSS-SR per-eye MV twin (NgxVK.cpp). Lazily sized to the game's MV image; a single scratch per device is
+    // enough because at most 1-2 DLSS features run per frame and they share MV shape within a scene.
+    VkImage         dlssMvTwinImg  = VK_NULL_HANDLE;
+    VkDeviceMemory  dlssMvTwinMem  = VK_NULL_HANDLE;
+    VkImageView     dlssMvTwinView = VK_NULL_HANDLE;
+    VkFormat        dlssMvTwinFmt  = VK_FORMAT_UNDEFINED;
+    uint32_t        dlssMvTwinW = 0, dlssMvTwinH = 0;
+    unsigned        statMvTwinDispatched = 0;
     std::atomic<bool> shadGtHudPhase{false};   // flatUiPasses: from the first display-format pass to the final copy
     // Attachment layouts per render pass (lock held).
     std::unordered_map<VkRenderPass, std::vector<VkAttachmentDescription>> renderPassAtts;
@@ -1087,6 +1097,10 @@ void AutoFocusDestroyAll();
 // transition both see the right layout.
 void LaserSightDraw(DeviceData* d, VkCommandBuffer cb, VkImage dst, uint32_t w, uint32_t h, uint32_t outputMode, VkFormat dstFormat);
 void LaserSightDestroy(DeviceData* d);
+
+// 0.4.5: release the per-eye motion-vector twin scratch for DLSS-SR
+// (NgxVK.cpp). Called from Hook_DestroyDevice.
+void NgxMvTwinDestroy(DeviceData* d);
 
 // Katanga output through a VK->D3D11 KMT-shared SBS texture (KatangaVK.cpp).
 // Each frame: wait Katanga's setup mutex, copy both eyes into the shared SBS

@@ -679,6 +679,42 @@ static VKAPI_ATTR void VKAPI_CALL Hook_DestroyShaderModule(VkDevice device, VkSh
 // composition. These hooks are Hunter-visibility only: SPIR-V capture so
 // Numpad 3 can dump these shaders, CRC stashing on CmdState so Numpad 0/1/2
 // can cycle + flash them. Full stereo through shader_object is out of scope.
+// VK_KHR_ray_tracing_pipeline: RT pipelines carry raygen/anyhit/closesthit/
+// miss/intersection/callable stages via the same VkPipelineShaderStageCreateInfo
+// shape as graphics pipelines. Hunter capture only (no Hunter cycling for
+// CmdTraceRaysKHR -- that would need separate per-cb state and isn't in
+// scope for 0.4.4). Catches: regular modules (already hashed at
+// vkCreateShaderModule), maintenance5 inline SPIR-V (same pattern as the
+// graphics path at line ~892).
+static VKAPI_ATTR VkResult VKAPI_CALL Hook_CreateRayTracingPipelinesKHR(
+    VkDevice device, VkDeferredOperationKHR deferredOp, VkPipelineCache cache,
+    uint32_t count, const VkRayTracingPipelineCreateInfoKHR* pCreateInfos,
+    const VkAllocationCallbacks* pAllocator, VkPipeline* pPipelines)
+{
+    DeviceData* d = FindDevice(device);
+    if (!d) return VK_ERROR_DEVICE_LOST;
+    VkResult r = d->CreateRayTracingPipelinesKHR(device, deferredOp, cache, count, pCreateInfos, pAllocator, pPipelines);
+    if (r < 0) return r;
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        if (!pCreateInfos[i].pStages) continue;
+        for (uint32_t k = 0; k < pCreateInfos[i].stageCount; ++k)
+        {
+            if (pCreateInfos[i].pStages[k].module != VK_NULL_HANDLE) continue;   // already hashed at vkCreateShaderModule
+            for (auto p = (const VkBaseInStructure*)pCreateInfos[i].pStages[k].pNext; p; p = p->pNext)
+            {
+                if (p->sType != VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO) continue;
+                auto* smci = (const VkShaderModuleCreateInfo*)p;
+                if (!smci->pCode || smci->codeSize < 20) break;
+                HunterNoteSpirv(Crc32(smci->pCode, smci->codeSize), smci->pCode, (uint32_t)smci->codeSize);
+                break;
+            }
+        }
+        ++d->statRtPipelines;
+    }
+    return r;
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL Hook_CreateShadersEXT(
     VkDevice device, uint32_t createInfoCount, const VkShaderCreateInfoEXT* pCreateInfos,
     const VkAllocationCallbacks* pAllocator, VkShaderEXT* pShaders)
@@ -1110,6 +1146,7 @@ const HookEntry g_pipelineHooks[] = {
     WIZ3D_HOOK(CreateShaderModule), WIZ3D_HOOK(DestroyShaderModule),
     WIZ3D_HOOK(CreateGraphicsPipelines), WIZ3D_HOOK(CreateComputePipelines), WIZ3D_HOOK(DestroyPipeline),
     WIZ3D_HOOK(CreateShadersEXT), WIZ3D_HOOK(DestroyShaderEXT),
+    WIZ3D_HOOK(CreateRayTracingPipelinesKHR),
     { nullptr, nullptr },
 };
 
