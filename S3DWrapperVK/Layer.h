@@ -783,6 +783,7 @@ struct DeviceData
     unsigned statRemapShaders = 0, statRemapRight = 0;  // VKComputeRemap: modules with a twin / right runs on set 8
     struct TileState* tiles = nullptr;                  // KytyTiles.cpp: the right eye's tile lists
     unsigned statSpritePipes = 0;                       // pipelines given a sprite VS's parallax twin
+    unsigned statSkipStereoSwapped = 0;                 // 0.4.4: stage modules swapped to .original for <ShaderPatch><SkipStereo/></ShaderPatch> entries
     std::atomic<bool> shadGtHudPhase{false};   // flatUiPasses: from the first display-format pass to the final copy
     // Attachment layouts per render pass (lock held).
     std::unordered_map<VkRenderPass, std::vector<VkAttachmentDescription>> renderPassAtts;

@@ -10,6 +10,7 @@
 #include "FamilyVK.h"
 #include "ShaderHunterVK.h"
 #include "../S3DAPI/GlobalData.h"
+#include "../S3DAPI/ShaderProfileData.h"
 #include <stdio.h>
 #include <spirv/unified1/spirv.hpp11>
 
@@ -860,6 +861,55 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_CreateGraphicsPipelines(
             infos[i].pStages = stages[i].data();
         }
     }
+    // 0.4.4 Vulkan <ShaderPatch><SkipStereo/></ShaderPatch>: a CRC the user
+    // (or the shipped BaseProfile) listed with m_bSkipStereo=true must render
+    // without the stereo shift. Swap the stage's module to ShaderModuleInfo.
+    // original (the unpatched twin kept for the GS/TES-revert path -- always
+    // present for a self-shifted VS) and clear the pipeline's posUsesMatrix
+    // flag below so the constants-path doesn't patch the matrix for this draw
+    // either. This is the Vulkan analogue of DX11's Context11Proxy skip pattern
+    // and the DX9 <Mono> primitive: one profile knob, both stereo levers off.
+    // Early-return gate: skip the extra work when no skip-stereo entries are
+    // present at all (common case).
+    const bool anySkipStereo = !g_ProfileData.VSCRCData.empty() || !g_ProfileData.PSCRCData.empty();
+    if (anySkipStereo)
+    {
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            if (!pCreateInfos[i].pStages || !pCreateInfos[i].stageCount) continue;
+            const auto& ci = pCreateInfos[i];
+            bool need = false;
+            for (uint32_t k = 0; k < ci.stageCount && !need; ++k)
+            {
+                auto it = d->shaderModules.find(ci.pStages[k].module);
+                if (it == d->shaderModules.end()) continue;
+                const uint32_t crc = it->second.crc;
+                const bool isVs = (ci.pStages[k].stage == VK_SHADER_STAGE_VERTEX_BIT);
+                const bool isFs = (ci.pStages[k].stage == VK_SHADER_STAGE_FRAGMENT_BIT);
+                if (isVs) { auto vt = g_ProfileData.VSCRCData.find(crc); if (vt != g_ProfileData.VSCRCData.end() && vt->second.m_bSkipStereo) need = true; }
+                else if (isFs) { auto pt = g_ProfileData.PSCRCData.find(crc); if (pt != g_ProfileData.PSCRCData.end() && pt->second.m_bSkipStereo) need = true; }
+            }
+            if (!need) continue;
+            if (stages[i].empty()) stages[i].assign(ci.pStages, ci.pStages + ci.stageCount);
+            for (auto& st : stages[i])
+            {
+                auto it = d->shaderModules.find(ci.pStages[&st - stages[i].data()].module);
+                if (it == d->shaderModules.end()) continue;
+                const uint32_t crc = it->second.crc;
+                const bool isVs = (st.stage == VK_SHADER_STAGE_VERTEX_BIT);
+                const bool isFs = (st.stage == VK_SHADER_STAGE_FRAGMENT_BIT);
+                bool skip = false;
+                if (isVs) { auto vt = g_ProfileData.VSCRCData.find(crc); skip = vt != g_ProfileData.VSCRCData.end() && vt->second.m_bSkipStereo; }
+                else if (isFs) { auto pt = g_ProfileData.PSCRCData.find(crc); skip = pt != g_ProfileData.PSCRCData.end() && pt->second.m_bSkipStereo; }
+                if (skip && it->second.original)
+                {
+                    st.module = it->second.original;
+                    ++d->statSkipStereoSwapped;
+                }
+            }
+            infos[i].pStages = stages[i].data();
+        }
+    }
     VkResult r = d->CreateGraphicsPipelines(device, cache, count, infos.data(), pAllocator, pPipelines);
     std::lock_guard<std::shared_mutex> g(d->lock);
     for (uint32_t i = 0; i < count; ++i)
@@ -888,6 +938,28 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_CreateGraphicsPipelines(
         }
         if (mesh) ++d->statMeshPipelines;
         if (unseen) ++d->statUnseenPipelines;
+        // 0.4.4 ShaderHunterVK: VK_KHR_maintenance5 lets games chain a
+        // VkShaderModuleCreateInfo onto a stage with module==VK_NULL_HANDLE,
+        // bypassing our vkCreateShaderModule hook. Capture the CRC + bytes
+        // here so Hunter still sees those shaders (otherwise vsCrc/fsCrc
+        // stay 0 and the pipeline is invisible to the cycle).
+        for (uint32_t k = 0; k < pCreateInfos[i].stageCount; ++k)
+        {
+            if (pCreateInfos[i].pStages[k].module != VK_NULL_HANDLE) continue;
+            for (auto p = (const VkBaseInStructure*)pCreateInfos[i].pStages[k].pNext; p; p = p->pNext)
+            {
+                if (p->sType != VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO) continue;
+                auto* smci = (const VkShaderModuleCreateInfo*)p;
+                if (!smci->pCode || smci->codeSize < 20) break;
+                const uint32_t crc = Crc32(smci->pCode, smci->codeSize);
+                HunterNoteSpirv(crc, smci->pCode, (uint32_t)smci->codeSize);
+                const VkShaderStageFlagBits s = pCreateInfos[i].pStages[k].stage;
+                if ((s & VK_SHADER_STAGE_VERTEX_BIT) && !info.vsCrc) info.vsCrc = crc;
+                else if (s & VK_SHADER_STAGE_FRAGMENT_BIT)           info.fsCrc = crc;
+                else if ((s & VK_SHADER_STAGE_MESH_BIT_EXT) && !info.vsCrc) info.vsCrc = crc;
+                break;
+            }
+        }
         // shaderModules holds patched modules only; a reverted VS still
         // counts because the DS/GS that replaced it is patched.
         for (uint32_t k = 0; k < pCreateInfos[i].stageCount; ++k)
@@ -908,6 +980,20 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_CreateGraphicsPipelines(
                 info.posMask = mit->second.posMask;
                 info.vsCrc = mit->second.crc;
             }
+        }
+        // 0.4.4 SkipStereo: if any stage's CRC is in the user's skip set, clear
+        // posUsesMatrix so the constants-patching path (the serve/right-eye CB
+        // sibling machinery) doesn't fire for this pipeline either. The module
+        // swap above handles the self-shift path; this handles constants.
+        // Uses .find() (non-throwing) rather than .at() to avoid pulling in
+        // boost::throw_exception against a layer not linking boost.
+        if (anySkipStereo && info.posUsesMatrix)
+        {
+            auto vit = g_ProfileData.VSCRCData.find(info.vsCrc);
+            auto fit = g_ProfileData.PSCRCData.find(info.fsCrc);
+            const bool vsSkipped = info.vsCrc && vit != g_ProfileData.VSCRCData.end() && vit->second.m_bSkipStereo;
+            const bool fsSkipped = info.fsCrc && fit != g_ProfileData.PSCRCData.end() && fit->second.m_bSkipStereo;
+            if (vsSkipped || fsSkipped) info.posUsesMatrix = false;
         }
         // Both pointers are ignored, and may be garbage, when rasterization is discarded.
         const bool raster = pCreateInfos[i].pRasterizationState && !pCreateInfos[i].pRasterizationState->rasterizerDiscardEnable;
