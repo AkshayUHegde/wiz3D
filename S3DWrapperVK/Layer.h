@@ -234,6 +234,9 @@ namespace wiz3d { namespace vk {
     X(CmdDrawMeshTasksEXT)                       \
     X(CmdDrawMeshTasksIndirectEXT)               \
     X(CmdDrawMeshTasksIndirectCountEXT)          \
+    X(CreateShadersEXT)                          \
+    X(DestroyShaderEXT)                          \
+    X(CmdBindShadersEXT)                         \
     X(CmdBeginConditionalRenderingEXT)           \
     X(CmdEndConditionalRenderingEXT)             \
     X(CreateBufferView)                          \
@@ -648,6 +651,12 @@ struct DeviceData
     std::unordered_map<VkPipelineLayout, PipelineLayoutInfo>    pipelineLayouts;
     std::unordered_map<VkPipeline, PipelineInfo>                pipelines;
     std::unordered_map<VkShaderModule, ShaderModuleInfo>        shaderModules;
+    // 0.4.4 ShaderHunterVK: VK_EXT_shader_object maps VkShaderEXT -> (crc,
+    // stage). shader_object bypasses pipelines; CmdBindShadersEXT stashes
+    // the per-stage CRCs on CmdState so NoteDraw can key the cycle, exactly
+    // as CmdBindPipeline does for the pipeline path. Stereo-rendering
+    // support for shader_object is a separate (larger) follow-up.
+    std::unordered_map<VkShaderEXT, std::pair<uint32_t, VkShaderStageFlagBits>> shaderObjects;
     SetTable                                                    sets;    // its own locks, not `lock`
     std::unordered_map<VkDescriptorPool, PoolInfo>              pools;
     std::mutex                                                  poolSetsLock;   // PoolInfo::sets under a shared lock
@@ -784,6 +793,7 @@ struct DeviceData
     struct TileState* tiles = nullptr;                  // KytyTiles.cpp: the right eye's tile lists
     unsigned statSpritePipes = 0;                       // pipelines given a sprite VS's parallax twin
     unsigned statSkipStereoSwapped = 0;                 // 0.4.4: stage modules swapped to .original for <ShaderPatch><SkipStereo/></ShaderPatch> entries
+    unsigned statShaderObjectsCreated = 0;              // 0.4.4: VK_EXT_shader_object shaders seen (includes BINARY; ones without SPIR-V still counted)
     std::atomic<bool> shadGtHudPhase{false};   // flatUiPasses: from the first display-format pass to the final copy
     // Attachment layouts per render pass (lock held).
     std::unordered_map<VkRenderPass, std::vector<VkAttachmentDescription>> renderPassAtts;

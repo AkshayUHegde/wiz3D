@@ -673,6 +673,49 @@ static VKAPI_ATTR void VKAPI_CALL Hook_DestroyShaderModule(VkDevice device, VkSh
     d->DestroyShaderModule(device, module, pAllocator);
 }
 
+// VK_EXT_shader_object: shaders stand on their own, no pipeline. The layer's
+// stereo-rendering path still depends on CmdBindPipeline setting CmdState.gfx
+// so games exclusively using shader_object currently fall back to mono
+// composition. These hooks are Hunter-visibility only: SPIR-V capture so
+// Numpad 3 can dump these shaders, CRC stashing on CmdState so Numpad 0/1/2
+// can cycle + flash them. Full stereo through shader_object is out of scope.
+static VKAPI_ATTR VkResult VKAPI_CALL Hook_CreateShadersEXT(
+    VkDevice device, uint32_t createInfoCount, const VkShaderCreateInfoEXT* pCreateInfos,
+    const VkAllocationCallbacks* pAllocator, VkShaderEXT* pShaders)
+{
+    DeviceData* d = FindDevice(device);
+    if (!d) return VK_ERROR_DEVICE_LOST;
+    VkResult r = d->CreateShadersEXT(device, createInfoCount, pCreateInfos, pAllocator, pShaders);
+    if (r < 0) return r;
+    for (uint32_t i = 0; i < createInfoCount; ++i)
+    {
+        if (!pShaders[i]) continue;
+        const VkShaderCreateInfoEXT& ci = pCreateInfos[i];
+        uint32_t crc = 0;
+        // codeType 1 = SPIRV; 0 = BINARY (driver-opaque, nothing to hash).
+        if (ci.codeType == VK_SHADER_CODE_TYPE_SPIRV_EXT && ci.pCode && ci.codeSize >= 20)
+        {
+            crc = Crc32(ci.pCode, ci.codeSize);
+            HunterNoteSpirv(crc, ci.pCode, (uint32_t)ci.codeSize);
+        }
+        std::lock_guard<std::shared_mutex> g(d->lock);
+        d->shaderObjects[pShaders[i]] = { crc, ci.stage };
+        ++d->statShaderObjectsCreated;
+    }
+    return r;
+}
+
+static VKAPI_ATTR void VKAPI_CALL Hook_DestroyShaderEXT(VkDevice device, VkShaderEXT shader, const VkAllocationCallbacks* pAllocator)
+{
+    DeviceData* d = FindDevice(device);
+    if (!d) return;
+    {
+        std::lock_guard<std::shared_mutex> g(d->lock);
+        d->shaderObjects.erase(shader);
+    }
+    d->DestroyShaderEXT(device, shader, pAllocator);
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL Hook_CreateGraphicsPipelines(
     VkDevice device, VkPipelineCache cache, uint32_t count, const VkGraphicsPipelineCreateInfo* pCreateInfos,
     const VkAllocationCallbacks* pAllocator, VkPipeline* pPipelines)
@@ -1066,6 +1109,7 @@ static VKAPI_ATTR void VKAPI_CALL Hook_DestroyPipeline(VkDevice device, VkPipeli
 const HookEntry g_pipelineHooks[] = {
     WIZ3D_HOOK(CreateShaderModule), WIZ3D_HOOK(DestroyShaderModule),
     WIZ3D_HOOK(CreateGraphicsPipelines), WIZ3D_HOOK(CreateComputePipelines), WIZ3D_HOOK(DestroyPipeline),
+    WIZ3D_HOOK(CreateShadersEXT), WIZ3D_HOOK(DestroyShaderEXT),
     { nullptr, nullptr },
 };
 

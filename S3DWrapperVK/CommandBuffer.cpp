@@ -1124,6 +1124,33 @@ static VKAPI_ATTR void VKAPI_CALL Hook_CmdBindPipeline(VkCommandBuffer cb, VkPip
     }
 }
 
+// VK_EXT_shader_object: like CmdBindPipeline, but per-stage. Stash the per-
+// stage CRC on CmdState so the subsequent CmdDraw*'s HunterNoteDraw sees it.
+// Looks up the VkShaderEXT in d->shaderObjects (populated at CreateShadersEXT).
+// Unbinding a stage (pShaders[i] == VK_NULL_HANDLE) clears the stash.
+static VKAPI_ATTR void VKAPI_CALL Hook_CmdBindShadersEXT(VkCommandBuffer cb, uint32_t stageCount,
+    const VkShaderStageFlagBits* pStages, const VkShaderEXT* pShaders)
+{
+    DeviceData* d = FindDevice(cb);
+    CmdState* s = State(d, cb);
+    d->CmdBindShadersEXT(cb, stageCount, pStages, pShaders);
+    if (!pStages || !stageCount) return;
+    std::shared_lock<std::shared_mutex> g(d->lock);
+    for (uint32_t i = 0; i < stageCount; ++i)
+    {
+        const VkShaderStageFlagBits st = pStages[i];
+        uint32_t crc = 0;
+        if (pShaders && pShaders[i] != VK_NULL_HANDLE)
+        {
+            auto it = d->shaderObjects.find(pShaders[i]);
+            if (it != d->shaderObjects.end()) crc = it->second.first;
+        }
+        if (st & VK_SHADER_STAGE_VERTEX_BIT)         s->huntVsCrc = crc;
+        else if (st & VK_SHADER_STAGE_FRAGMENT_BIT)  s->huntFsCrc = crc;
+        else if (st & VK_SHADER_STAGE_MESH_BIT_EXT)  s->huntVsCrc = crc;   // mesh stands in for VS in Hunter's cycle
+    }
+}
+
 static VKAPI_ATTR void VKAPI_CALL Hook_CmdBindDescriptorSets(
     VkCommandBuffer cb, VkPipelineBindPoint bp, VkPipelineLayout layout, uint32_t first, uint32_t count,
     const VkDescriptorSet* pSets, uint32_t dynCount, const uint32_t* pDyn)
@@ -4211,7 +4238,7 @@ const HookEntry g_commandHooks[] = {
     WIZ3D_HOOK(AllocateCommandBuffers), WIZ3D_HOOK(FreeCommandBuffers),
     WIZ3D_HOOK(ResetCommandPool), WIZ3D_HOOK(DestroyCommandPool),
     WIZ3D_HOOK(BeginCommandBuffer), WIZ3D_HOOK(EndCommandBuffer), WIZ3D_HOOK(ResetCommandBuffer),
-    WIZ3D_HOOK(CmdBindPipeline), WIZ3D_HOOK(CmdBindDescriptorSets),
+    WIZ3D_HOOK(CmdBindPipeline), WIZ3D_HOOK(CmdBindDescriptorSets), WIZ3D_HOOK(CmdBindShadersEXT),
     WIZ3D_HOOK(CmdBindIndexBuffer), WIZ3D_HOOK(CmdBindIndexBuffer2), WIZ3D_HOOK(CmdBindVertexBuffers), WIZ3D_HOOK(CmdBindVertexBuffers2), WIZ3D_HOOK(CmdPushConstants),
     WIZ3D_HOOK(CmdSetViewport), WIZ3D_HOOK(CmdSetScissor), WIZ3D_HOOK(CmdSetLineWidth),
     WIZ3D_HOOK(CmdSetDepthBias), WIZ3D_HOOK(CmdSetBlendConstants), WIZ3D_HOOK(CmdSetDepthBounds),
