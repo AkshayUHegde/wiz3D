@@ -278,11 +278,37 @@ static bool RecordMvTwinCopy(DeviceData* d, VkCommandBuffer cb, VkImage src, VkF
                              uint32_t w, uint32_t h, int shiftPx)
 {
     if (!w || !h || shiftPx == 0) return false;
-    // Only two-component MV formats are supported by DLSS; a passthrough CmdCopyImage
-    // doesn't care about the component count, but we gate to catch unexpected inputs.
-    if (srcFmt != VK_FORMAT_R16G16_SFLOAT && srcFmt != VK_FORMAT_R32G32_SFLOAT &&
-        srcFmt != VK_FORMAT_R16G16_SNORM  && srcFmt != VK_FORMAT_R16G16_UNORM)
+    // DLSS can take MVs in a range of 2- and 4-component formats. CmdCopyImage
+    // is a byte-level copy for format-identical src/dst, so we just need to
+    // allow the formats the industry uses here. For 4-component formats the
+    // BA channels (jitter / confidence / UV-offset in some engines) shift
+    // alongside RG -- benign because they're not temporally-sampled.
+    // Unknown format -> fall through to the mono sibling path AND log a
+    // one-time warning so we learn which format to add next.
+    switch (srcFmt)
+    {
+    case VK_FORMAT_R16G16_SFLOAT:
+    case VK_FORMAT_R32G32_SFLOAT:
+    case VK_FORMAT_R16G16_SNORM:
+    case VK_FORMAT_R16G16_UNORM:
+    case VK_FORMAT_R16G16B16A16_SFLOAT:          // UE5 velocity texture (RG=MV, BA=jitter)
+    case VK_FORMAT_R32G32B32A32_SFLOAT:          // custom engines, high precision
+    case VK_FORMAT_R8G8_SNORM:                   // mobile / Switch-era precision
+    case VK_FORMAT_R8G8_UNORM:
+    case VK_FORMAT_R16G16B16A16_SNORM:           // less common but valid
+    case VK_FORMAT_R8G8B8A8_SNORM:
+        break;
+    default:
+    {
+        static std::atomic<uint32_t> s_seenFmtMask{ 0 };
+        const uint32_t bit = (uint32_t)srcFmt & 63u;
+        const uint32_t mask = 1u << bit;
+        if (!(s_seenFmtMask.fetch_or(mask, std::memory_order_relaxed) & mask))
+            Log("[mv-twin] unsupported MV format %d, falling through to mono sibling -- "
+                "add it to NgxVK.cpp's RecordMvTwinCopy whitelist\n", (int)srcFmt);
         return false;
+    }
+    }
     if (!EnsureMvTwin(d, w, h, srcFmt)) return false;
 
     const int absShift = shiftPx < 0 ? -shiftPx : shiftPx;
