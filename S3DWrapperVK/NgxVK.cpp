@@ -200,14 +200,12 @@ struct NgxScope { NgxScope() { ++t_ngxNest; ++t_foreignCalls; } ~NgxScope() { --
 // 0.4.5 per-eye MV twin for DLSS-SR.
 // -----------------------------------------------------------------------------
 // The DLSS-SR right-eye feature twin evaluates with the sibling image set
-// (color sibling, depth sibling, MV sibling, ...). Color + depth siblings
-// carry genuine right-eye data (wiz3D replays geometry for the right eye).
-// The MV sibling does NOT: the game produces one MV buffer per frame, and
-// wiz3D's mono-doubled MV sibling is a mirror of the left eye's MV content.
-// So the right-eye temporal reconstruction looks up previous-frame samples
-// at the LEFT eye's pixel positions instead of the right eye's -- which
-// shows up as flicker on moving objects (worse during camera motion where
-// MV magnitudes are large). Reported by Longshot on Zelda OoR Recomp.
+// (color sibling, depth sibling, MV sibling, ...), which carry genuine
+// right-eye data: the MV pass is replayed for the right eye like any other.
+// A game whose MV image has no sibling (compute-written, not doubled) has
+// only the left's MVs, and the right-eye temporal reconstruction would look
+// up previous-frame samples at the LEFT eye's pixel positions -- flicker on
+// moving objects, worse during camera motion where MV magnitudes are large.
 //
 // Fix: before right-eye EvaluateFeature, record a CmdCopyImage into a per-
 // device scratch that reads the game's MV at pixel (X + shiftPx, Y) and
@@ -414,15 +412,15 @@ static UINT64 Hooked_Evaluate(UINT64 a0, UINT64 a1, UINT64 a2, UINT64 a3, UINT64
             auto* res = (NgxResourceVK*)v;
             if (res->type != 0) continue;                      // image views only
 
-            // 0.4.5 MotionVectors per-eye twin: the mono sibling has the left's
-            // MVs. Replace with a shifted copy so the right-eye temporal
-            // reconstruction reads MVs at the right eye's pixel positions,
-            // not the left eye's. See RecordMvTwinCopy for the rationale.
-            if (i == 3 && Vk().VKStereoDLSSMvTwin && d->stereoEnabled)
+            // 0.4.5 MotionVectors per-eye twin, where the game's MV image is not doubled (RecordMvTwinCopy). A doubled one
+            // holds the vectors the right eye's own replay drew.
+            VkImage mvSibling = VK_NULL_HANDLE;
+            if (i == 3 && Vk().VKStereoDLSSMvTwin && d->stereoEnabled && !ImageIsStereo(d, res->u.img.image, &mvSibling))
             {
                 const uint32_t mvW = res->u.img.width;
                 const uint32_t mvH = res->u.img.height;
-                const int shiftPx = (int)(d->lastSep * (float)mvW * 0.5f);
+                // The right eye's picture sits lastSep * width / 2 to the right of the left's: its pixel X is the left's X - shift.
+                const int shiftPx = -(int)(d->lastSep * (float)mvW * 0.5f);
                 if (mvW && mvH && RecordMvTwinCopy(d, (VkCommandBuffer)a0, res->u.img.image,
                                                    res->u.img.format, mvW, mvH, shiftPx))
                 {
