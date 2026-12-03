@@ -870,6 +870,161 @@ bool PatchSkyRaysCS(const uint32_t* code, size_t words, uint32_t stereoSet, std:
     return true;
 }
 
+// A fragment shader unprojecting a far-plane point (reverse-Z z 0 = infinity): M * (x, y, 0, 1), M from a block, the
+// result divided by its own z or w. Its view ray is read at x - fsSep, the right eye's far field (PatchSkyRaysCS's skew).
+bool PatchFarRaysFS(const uint32_t* code, size_t words, uint32_t stereoSet, std::vector<uint32_t>& out, unsigned* rays)
+{
+    if (rays) *rays = 0;
+    Fs m;
+    if (!m.Split(code, words)) return false;
+    m.Scan();
+    uint32_t tFloat = m.tFloat, tInt = m.tInt, tPtrUF = m.tPtrUF;
+    if (!m.fragment || !tFloat || m.firstType == SIZE_MAX || m.firstFunc == SIZE_MAX) return false;
+    auto isConst = [&](uint32_t id, float v) { auto f = m.floatBits.find(id); return f != m.floatBits.end() && f->second == Bits(v); };
+    // A value's own z or w: an extract, its absolute value, or a splat of either; keyed to the vector it came from.
+    std::unordered_map<uint32_t, uint32_t> compOf;
+    for (const Ins& in : m.ins)
+        if (in.op == spv::Op::OpCompositeExtract && in.n == 5 && (code[in.at + 4] == 2 || code[in.at + 4] == 3))
+            compOf[code[in.at + 2]] = code[in.at + 3];
+    for (const Ins& in : m.ins)
+    {
+        const uint32_t* i = code + in.at;
+        if (in.op == spv::Op::OpExtInst && in.n == 6 && i[3] == m.glsl && i[4] == GLSLstd450FAbs)
+        {
+            auto c = compOf.find(i[5]);
+            if (c != compOf.end()) compOf[i[2]] = c->second;
+        }
+    }
+    for (const Ins& in : m.ins)
+    {
+        const uint32_t* i = code + in.at;
+        if (in.op != spv::Op::OpCompositeConstruct || in.n < 5) continue;
+        uint32_t v = 0;
+        bool ok = true;
+        for (uint16_t k = 3; k < in.n && ok; ++k)
+        {
+            auto c = compOf.find(i[k]);
+            ok = c != compOf.end() && (!v || v == c->second);
+            if (ok) v = c->second;
+        }
+        if (ok && v) compOf[i[2]] = v;
+    }
+    // Only a direction: the divided point reaches a normalize (through matrices and swizzles). A point scaled by a depth
+    // instead is a position, whose right-eye x depends on that depth, not the far field's.
+    std::unordered_map<uint32_t, std::vector<size_t>> users;
+    for (size_t k = 0; k < m.ins.size(); ++k)
+    {
+        const Ins& in = m.ins[k];
+        const uint32_t* i = code + in.at;
+        bool hr = false, ht = false;
+        spv::HasResultAndType(in.op, &hr, &ht);
+        if (!hr || !ht) continue;
+        for (uint16_t a = 3; a < in.n; ++a) users[i[a]].push_back(k);
+    }
+    auto toNormalize = [&](uint32_t v) {
+        std::vector<std::pair<uint32_t, int>> todo{ { v, 0 } };
+        std::unordered_set<uint32_t> seen;
+        while (!todo.empty())
+        {
+            const auto [id, depth] = todo.back(); todo.pop_back();
+            if (depth > 4 || !seen.insert(id).second) continue;
+            for (size_t k : users[id])
+            {
+                const Ins& in = m.ins[k];
+                const uint32_t* i = code + in.at;
+                if (in.op == spv::Op::OpExtInst && in.n >= 6 && i[3] == m.glsl && i[4] == GLSLstd450Normalize) return true;
+                if (in.op == spv::Op::OpMatrixTimesVector || in.op == spv::Op::OpVectorTimesMatrix || in.op == spv::Op::OpVectorShuffle ||
+                    in.op == spv::Op::OpCopyObject) todo.push_back({ i[2], depth + 1 });
+            }
+        }
+        return false; };
+    std::unordered_set<uint32_t> dividedByOwn;
+    for (const Ins& in : m.ins)
+        if (in.op == spv::Op::OpFDiv)
+        {
+            auto c = compOf.find(code[in.at + 4]);
+            if (c != compOf.end() && c->second == code[in.at + 3] && toNormalize(code[in.at + 2])) dividedByOwn.insert(code[in.at + 3]);
+        }
+    // A matrix loaded from a block, through any depth of access chains.
+    auto blockMatrix = [&](uint32_t id) {
+        spv::Op op;
+        const uint32_t* l = m.At(id, &op);
+        if (!l || op != spv::Op::OpLoad) return false;
+        uint32_t p = l[3];
+        for (int g = 0; g < 8; ++g)
+        {
+            const uint32_t* a = m.At(p, &op);
+            if (!a || (op != spv::Op::OpAccessChain && op != spv::Op::OpInBoundsAccessChain)) break;
+            p = a[3];
+        }
+        auto c = m.varClass.find(p);
+        return c != m.varClass.end() && (c->second == (uint32_t)spv::StorageClass::Uniform ||
+            c->second == (uint32_t)spv::StorageClass::StorageBuffer || c->second == (uint32_t)spv::StorageClass::PushConstant); };
+    uint32_t next = code[3];
+    std::unordered_map<uint32_t, uint32_t> shifted;   // the (x, y, 0, 1) construct -> its copy with x - fsSep
+    std::unordered_map<size_t, uint32_t> muls;        // the multiply -> the construct it reads
+    for (size_t k = 0; k < m.ins.size(); ++k)
+    {
+        const Ins& in = m.ins[k];
+        if (in.op != spv::Op::OpMatrixTimesVector && in.op != spv::Op::OpVectorTimesMatrix) continue;
+        const uint32_t* i = code + in.at;
+        const bool mv = in.op == spv::Op::OpMatrixTimesVector;
+        const uint32_t mat = mv ? i[3] : i[4], vec = mv ? i[4] : i[3];
+        if (!dividedByOwn.count(i[2]) || !blockMatrix(mat)) continue;
+        spv::Op op;
+        const uint32_t* c = m.At(vec, &op);
+        if (!c || op != spv::Op::OpCompositeConstruct) continue;
+        const uint16_t cn = (uint16_t)(c[0] >> 16);
+        auto vt = m.vecOf.find(c[1]);
+        if (vt == m.vecOf.end() || vt->second != 4 || cn < 6 || !isConst(c[cn - 2], 0.f) || !isConst(c[cn - 1], 1.f)) continue;
+        if (!shifted.count(vec)) shifted[vec] = next++;
+        muls[k] = vec;
+    }
+    if (shifted.empty()) return false;
+
+    Emit deco, types;
+    if (!tInt) { tInt = next++; types.Op(spv::Op::OpTypeInt, { tInt, 32, 1 }); }
+    const uint32_t cI4 = next++, tS = next++, tPtrS = next++, vStereo = next++;
+    types.Op(spv::Op::OpConstant, { tInt, cI4, 4 });
+    DeclareStereo(types, deco, tFloat, tS, tPtrS, vStereo, tPtrUF, next, stereoSet);
+
+    out.clear();
+    out.reserve(words + 32 * shifted.size() + 64);
+    out.insert(out.end(), code, code + 5);
+    for (size_t k = 0; k < m.ins.size(); ++k)
+    {
+        const Ins& in = m.ins[k];
+        const uint32_t* i = code + in.at;
+        if (k == m.firstType) out.insert(out.end(), deco.v.begin(), deco.v.end());
+        if (k == m.firstFunc) out.insert(out.end(), types.v.begin(), types.v.end());
+        if (in.op == spv::Op::OpEntryPoint && code[1] >= 0x00010400)
+        {
+            const size_t head = out.size();
+            out.insert(out.end(), i, i + in.n);
+            out.push_back(vStereo);
+            out[head] = ((uint32_t)(out.size() - head) << 16) | (uint32_t)spv::Op::OpEntryPoint;
+            continue;
+        }
+        const size_t at = out.size();
+        out.insert(out.end(), i, i + in.n);
+        auto mu = muls.find(k);
+        if (mu != muls.end()) out[at + (in.op == spv::Op::OpMatrixTimesVector ? 4 : 3)] = shifted[mu->second];
+        auto sh = in.op == spv::Op::OpCompositeConstruct ? shifted.find(i[2]) : shifted.end();
+        if (sh == shifted.end()) continue;
+        const uint32_t pS = next++, fsSep = next++, x = next++, x2 = next++;
+        Emit e;
+        e.Op(spv::Op::OpAccessChain, { tPtrUF, pS, vStereo, cI4 });
+        e.Op(spv::Op::OpLoad, { tFloat, fsSep, pS });
+        e.Op(spv::Op::OpCompositeExtract, { tFloat, x, i[2], 0 });
+        e.Op(spv::Op::OpFSub, { tFloat, x2, x, fsSep });
+        e.Op(spv::Op::OpCompositeInsert, { i[1], sh->second, x2, i[2], 0 });
+        out.insert(out.end(), e.v.begin(), e.v.end());
+    }
+    out[3] = next;
+    if (rays) *rays = (unsigned)shifted.size();
+    return true;
+}
+
 // A compute pass rebuilding positions as rows.(ndc, 1) * depth and projecting them through a camera block (screen-space
 // reflections): the right run's ray, eye origin (sep*conv * column 0) and projections (x += sep*(w - conv*v.w)).
 bool PatchEyeRaysCS(const uint32_t* code, size_t words, uint32_t stereoSet, uint32_t projBinding, uint32_t projMembers,

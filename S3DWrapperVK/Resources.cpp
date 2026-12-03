@@ -9,6 +9,7 @@
 #include "Layer.h"
 #include "FamilyVK.h"
 #include "../S3DAPI/GlobalData.h"
+#include <psapi.h>
 
 namespace wiz3d { namespace vk {
 
@@ -131,6 +132,9 @@ static bool ShouldDoubleImage(const VkImageCreateInfo& ci, const VkExtent2D& bb,
     // Storage-only images (compute outputs): doubled when scene-sized, so a replayed dispatch can write the right eye;
     // VKDoubleStorageImages=0 for games that replay no dispatch.
     if (!Vk().VKDoubleStorageImages) { *reason = "storageDisabled"; return false; }
+    // A block-compressed storage image is a texture the game uploads or detiles: nothing renders it per eye, and some
+    // hosts give every texture storage usage.
+    if (blockCompressed) { *reason = "compressed"; return false; }
     if (!bb.width) { *reason = "storageNoBB"; return false; }
     if (w * 2 < bb.width || h * 2 < bb.height) { *reason = "storageSmall"; return false; }
     // Size cannot tell a live dynamic-resolution rung from a spare one: they are fractions of a percent apart.
@@ -263,7 +267,11 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_CreateImage(
             info.nvDedicated = true;
 
     const char* reason = "";
-    const bool dbl = d->stereoEnabled && (fgInput || ShouldDoubleImage(*pCreateInfo, d->bbSize, &reason));
+    // Images NGX or Streamline make inside their own call (DLSS's history and scratch, up to 8K): no pass of the game
+    // touches them, and each eye has its own feature already.
+    const bool foreign = t_foreignCalls != 0;
+    if (foreign) reason = "foreign";
+    const bool dbl = d->stereoEnabled && (fgInput || (!foreign && ShouldDoubleImage(*pCreateInfo, d->bbSize, &reason)));
     if (dbl)
     {
         // Same description, same pNext chain (the NV dedicated flag must match the allocation made at bind time).
@@ -599,6 +607,39 @@ static VkResult BindSibling(DeviceData* d, VkImage image, VkDeviceMemory gameMem
     return VK_SUCCESS;
 }
 
+// System commit in use and its limit (RAM + page files) and this process's private bytes, in MB.
+void CommitMB(unsigned long long& used, unsigned long long& limit, unsigned long long& priv)
+{
+    MEMORYSTATUSEX ms = { sizeof(ms) };
+    GlobalMemoryStatusEx(&ms);
+    limit = ms.ullTotalPageFile >> 20;
+    used = (ms.ullTotalPageFile - ms.ullAvailPageFile) >> 20;
+    PROCESS_MEMORY_COUNTERS_EX pm = {};
+    K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&pm, sizeof(pm));
+    priv = pm.PrivateUsage >> 20;
+}
+
+// A sibling that got no memory must not be written (device lost, WriteInvalid): the image stays single-copy. No view of
+// it can exist before the bind.
+static void BindOrDropSibling(DeviceData* d, VkImage image, VkDeviceMemory gameMem, VkDeviceSize gameOff)
+{
+    if (BindSibling(d, image, gameMem, gameOff) == VK_SUCCESS) return;
+    VkImage sib = VK_NULL_HANDLE;
+    {
+        std::lock_guard<std::shared_mutex> g(d->lock);
+        auto it = d->images.find(image);
+        if (it == d->images.end()) return;
+        sib = it->second.sibling;
+        it->second.sibling = VK_NULL_HANDLE;
+        it->second.monoWhy = "noMemory";
+    }
+    if (sib) d->DestroyImage(d->device, sib, nullptr);
+    unsigned long long used, limit, priv;
+    CommitMB(used, limit, priv);
+    Log("[img] %p stays single-copy, no memory for its right copy: system commit %llu of %llu MB, this process %llu MB private\n",
+        (void*)image, used, limit, priv);
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL Hook_BindImageMemory(VkDevice device, VkImage image, VkDeviceMemory memory, VkDeviceSize memoryOffset)
 {
     DeviceData* d = FindDevice(device);
@@ -610,7 +651,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_BindImageMemory(VkDevice device, VkIm
             auto mt = d->memory.find(memory);
             if (mt != d->memory.end()) ++mt->second.imageBinds;
         }
-        BindSibling(d, image, memory, memoryOffset);
+        BindOrDropSibling(d, image, memory, memoryOffset);
     }
     return r;
 }
@@ -629,7 +670,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_BindImageMemory2(VkDevice device, uin
                 if (mt != d->memory.end()) ++mt->second.imageBinds;
             }
         }
-        for (uint32_t i = 0; i < bindInfoCount; ++i) BindSibling(d, pBindInfos[i].image, pBindInfos[i].memory, pBindInfos[i].memoryOffset);
+        for (uint32_t i = 0; i < bindInfoCount; ++i) BindOrDropSibling(d, pBindInfos[i].image, pBindInfos[i].memory, pBindInfos[i].memoryOffset);
     }
     return r;
 }
