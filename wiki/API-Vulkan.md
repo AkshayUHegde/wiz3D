@@ -33,8 +33,9 @@ Rules that apply to every title:
 
 | Situation | Hosts | What to do |
 |---|---|---|
-| The host ships its own `vulkan-1.dll` in the game folder | The Last Guardian, inFAMOUS Second Son (`out\`) | Rename theirs (keep it as a backup) and copy the wiz3D proxy in its place. The proxy uses the system loader, so the GPU driver's Vulkan runtime must be installed. |
+| The host ships its own `vulkan-1.dll` in the game folder | The Last Guardian, inFAMOUS Second Son (`out\`), No Man's Sky (`Binaries\`) | Rename theirs (keep it as a backup) and copy the wiz3D proxy in its place. The proxy uses the system loader, so the GPU driver's Vulkan runtime must be installed. |
 | The host refuses a `vulkan-1.dll` outside the Windows folder | RPCS3 ("module vulkan-1.dll was incorrectly installed") | **No proxy.** Copy everything except `vulkan-1.dll` and start the host through a script that sets two variables: see [RPCS3](#rpcs3). |
+| The host loads `vulkan-1.dll` from the Windows folder only, so the proxy is never used | Triforce, Longshot | **No proxy**, as above: see [Ocarina of Time native ports](#ocarina-of-time-native-ports). |
 | The host copies or hard-links the DLLs in its folder | KytyPS5 (its shader precompile) | **No proxy.** Put everything except `vulkan-1.dll` in a `wiz3D\` subfolder and name it in `launch.json`: see [Demon's Souls](#demons-souls-kytyps5). |
 
 Any host can use the no-proxy route. The two variables are:
@@ -75,6 +76,7 @@ Versions are the ones each title was accepted on. "Folder" is where the release 
 | DOOM (2016) | Steam build of 2026-11 (version not recorded) | Next to `DOOMx64vk.exe` | Graphics API: Vulkan (the game then runs `DOOMx64vk.exe`). | ✅ Working |
 | DOOM Eternal | Version not recorded | Next to `DOOMEternalx64vk.exe` | **Video settings: "Present From Compute" Off.** | ✅ Working |
 | Wolfenstein II: The New Colossus | Xbox app package 1.5.0.0 | Next to `NewColossus_x64vk.exe` (the `Content` folder) | **`OutputMode` SRWeave.** The game presents from a compute queue (see below). | ✅ Working |
+| No Man's Sky | Xbox app package 7.14.0.0 | Next to `NMS.exe` (`Content\Binaries`), replacing the game's own `vulkan-1.dll` | Keep a backup of the game's `vulkan-1.dll`. | ✅ Working |
 
 ### Emulators
 
@@ -87,6 +89,14 @@ Versions are the ones each title was accepted on. "Folder" is where the release 
 | Mario Kart World | Lichii build-316 | Next to `lichii.exe` | As above. | ⚠️ Working with issues: the shadows under the vehicles are wrong |
 | Gran Turismo 5, Gran Turismo 6, Killzone 2, Killzone 3, Killzone HD | RPCS3 0.0.43-20561 | RPCS3's folder, **without** `vulkan-1.dll` | Start RPCS3 through the script below. Per-game config: "3D Display" off. | ✅ Working (accepted on 20561; 20607 not yet re-run) |
 | Demon's Souls (PPSA01341, 1.07) | KytyPS5 (chenxiao07 fork) v20261102 | `<KytyPS5>\wiz3D\`, **without** `vulkan-1.dll` | `launch.json` environment and the 3D shader precompile below. | ✅ Working |
+
+### Other native ports
+
+| Game | Port and tested version | Folder | Requirements | Status |
+|---|---|---|---|---|
+| Astro Bot (PPSA21567, 01.019) | AstroHybrid 1.2.33 | `AstroBotPC\Build\RunHybrid\` | A page file that can grow to 32 GB or more: level loads need about 60 GB of committed memory in all. Tested with the "Faster" lighting executables. | ✅ Working |
+| Ocarina of Time Remake | Triforce 0.9.1 | Next to `Triforce.exe`, **without** `vulkan-1.dll` | Start it through the script below. | ✅ Working |
+| Ocarina of Time Remake | Longshot (build of 2026-12) | `Longshot\wiz3D\`, **without** `vulkan-1.dll` | Start it through the script below. | ✅ Working |
 
 ### PS4 ports (shadPS4-based)
 
@@ -115,6 +125,10 @@ Tested = run in stereo and accepted. Untested = never run with this wrapper; it 
 | Shadow of the Colossus | ✅ DLSS tested | ✅ Tested | Untested |
 | DriveClub | ✅ DLAA tested | Untested | Untested |
 | Demon's Souls | ✅ DLSS tested | ✅ Tested (2x) | Untested |
+| Astro Bot | ✅ DLSS tested | ✅ Tested (4x) | Untested |
+| Triforce | ✅ DLSS and DLAA tested | Untested | Untested |
+| Longshot | ✅ DLSS tested | Untested | Untested |
+| No Man's Sky | ✅ DLAA tested | Untested | Untested |
 | Uncharted | Untested | Untested | ✅ Tested (FSR 4 anti-aliasing + FSR 1) |
 | The Last Guardian | Untested | Untested | ✅ Tested |
 | inFAMOUS Second Son | ❌ No stereo with the DLSS upscaler | Untested | ✅ Tested |
@@ -142,6 +156,49 @@ start "" "%~dp0rpcs3.exe" %*
 3. In each game's custom configuration, leave RPCS3's own "3D Display" off: with it on, both would shift the image.
 4. Killzone HD and Gran Turismo 6 need "Read Color Buffers" on, as they do without wiz3D.
 5. The layer stays loaded until RPCS3's main window closes. Close RPCS3 completely before replacing the files.
+
+## Ocarina of Time native ports
+
+Triforce and Longshot, the native ports of the Ocarina of Time Remake, load `vulkan-1.dll` from the Windows folder only, so the proxy is never used. Each needs a launch script. Started from their own `.exe`, they run in plain 2D.
+
+### Triforce
+
+1. Copy the contents of `Stereo-Injector/Vulkan/64-bit/` **except `vulkan-1.dll`** into the folder holding `Triforce.exe`.
+2. Save this next to `Triforce.exe` as `Triforce_3d.cmd` and always start the game with it:
+
+```bat
+@echo off
+cd /d "%~dp0"
+set "VK_ADD_LAYER_PATH=%~dp0"
+set "VK_LOADER_LAYERS_ENABLE=VK_LAYER_wiz3D_stereo"
+set "RX_VK_PIPE_SKIP=0"
+start "" "%~dp0Triforce.exe" %*
+```
+
+### Longshot
+
+1. Make a `wiz3D` folder next to `Longshot.exe` and copy the contents of `Stereo-Injector/Vulkan/64-bit/` **except `vulkan-1.dll`** into it. There, a rebuild of the game does not remove them.
+2. Save this next to `Longshot.exe` as `Longshot_3D.cmd` and always start Longshot with it:
+
+```bat
+@echo off
+cd /d "%~dp0"
+set "HOS_SANDBOX=0"
+set "VK_ADD_LAYER_PATH=%~dp0wiz3D\"
+set "VK_LOADER_LAYERS_ENABLE=VK_LAYER_wiz3D_stereo"
+start "" "%~dp0Longshot.exe" %*
+```
+
+### What the variables do
+
+| Variable | Script | Effect |
+|---|---|---|
+| `VK_ADD_LAYER_PATH` | Both | The folder holding `VK_LAYER_wiz3D_stereo.json`. |
+| `VK_LOADER_LAYERS_ENABLE` | Both | Turns the wiz3D layer on. |
+| `RX_VK_PIPE_SKIP=0` | Triforce | The game's own setting: it waits for a shader that is still compiling (a short hitch) and does not leave the object out for a moment (a blink). |
+| `HOS_SANDBOX=0` | Longshot | Longshot's own setting: the game runs outside its sandbox, which cannot load the layer. This also removes the sandbox's protection. |
+
+With DLSS, use a fixed render resolution: dynamic resolution can drop below DLSS's range for a moment and show one dark frame.
 
 ## Demon's Souls (KytyPS5)
 
@@ -176,6 +233,7 @@ pause
    - It takes the options of the emulator's `precompile-windows.ps1` (`-Quick` for only the shaders recorded play used, `-Jobs N`).
    - A full run takes hours; it resumes when interrupted, and the game can start once it prints "ready to play".
    - **Run it again after every KytyPS5 update and every new wiz3D release**: both change the pipelines.
+   - After a new wiz3D release, first delete `_PipelineCache\static\<title>_<version>.blobs`. The precompile knows the pipelines by the emulator's own shaders, so it would keep the old 3D ones.
 
 4. Frame generation is not active on the title screen or in menus; judge it in gameplay.
 
