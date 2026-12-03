@@ -6,7 +6,7 @@
 
 - `vulkan-1.dll` next to the game's `.exe` is a proxy: it forwards every call to the system Vulkan loader and tells that loader to chain the layer from the same folder. No registry entries, no admin rights.
 - The layer patches vertex shaders to shift the right eye, gives scene images a right-eye copy, replays each pass for the right eye, and patches camera constants and screen-space shaders so lighting, shadows and reflections agree between the eyes.
-- DLSS gets a right-eye twin at the NGX boundary. DLSS Frame Generation over Streamline gets both eyes squeezed into one image.
+- DLSS gets a right-eye twin at the NGX boundary. DLSS Frame Generation over Streamline gets both eyes squeezed into one image; a game that calls it directly gets one per eye.
 - Details for developers: `S3DWrapperVK/README.md`.
 
 ## Install path
@@ -76,7 +76,7 @@ Versions are the ones each title was accepted on. "Folder" is where the release 
 | DOOM (2016) | Steam build of 2026-11 (version not recorded) | Next to `DOOMx64vk.exe` | Graphics API: Vulkan (the game then runs `DOOMx64vk.exe`). | ✅ Working |
 | DOOM Eternal | Version not recorded | Next to `DOOMEternalx64vk.exe` | **Video settings: "Present From Compute" Off.** | ✅ Working |
 | Wolfenstein II: The New Colossus | Xbox app package 1.5.0.0 | Next to `NewColossus_x64vk.exe` (the `Content` folder) | **`OutputMode` SRWeave.** The game presents from a compute queue (see below). | ✅ Working |
-| No Man's Sky | Xbox app package 7.14.0.0 | Next to `NMS.exe` (`Content\Binaries`), replacing the game's own `vulkan-1.dll` | Keep a backup of the game's `vulkan-1.dll`. | ✅ Working |
+| No Man's Sky | Xbox app package 7.16.0.0 | Next to `NMS.exe` (`Content\Binaries`), replacing the game's own `vulkan-1.dll` | Keep a backup of the game's `vulkan-1.dll`. A game update puts it back and the game runs in 2D: copy the wiz3D one again. | ✅ Working |
 
 ### Emulators
 
@@ -104,7 +104,7 @@ All of these start from a launcher; the files go next to the game process.
 
 | Game | Port and tested version | Folder | Requirements | Status |
 |---|---|---|---|---|
-| Bloodborne (CUSA03173, 1.09) | bbport, Jgamrot fork (`bb-probe.exe` of 2026-10-17) | `bbport-windows\bin\` | None. | ✅ Working |
+| Bloodborne (CUSA03173, 1.09) | bbport: Supermedo 1.9.8.6, or the Jgamrot fork (`bb-probe.exe` of 2026-10-17) | `bbport-windows\bin\` | None. | ✅ Working |
 | Shadow of the Colossus | ShadowOfTheColossus-PC 0.75 | `SotC-PC\bin\` | **Launcher, Effects: atmospheric fog Off** (`"fx_fog": false` in `user\launcher_settings.json`). | ✅ Working |
 | Uncharted: The Nathan Drake Collection | uncharted-windows (`bb-probe.exe` of 2026-11-16) | `uncharted-windows\bin\` | None. | ✅ Working |
 | The Last Guardian (CUSA03627, 1.03) | tlg_pc v2026.11.14 | `tlg-windows-x86_64\out\`, replacing the port's own `vulkan-1.dll` | Keep a backup of the port's `vulkan-1.dll`. | ✅ Working |
@@ -121,7 +121,7 @@ Tested = run in stereo and accepted. Untested = never run with this wrapper; it 
 |---|---|---|---|
 | Red Dead Redemption 2 | ✅ DLSS tested | Untested | Untested |
 | DOOM Eternal | ✅ DLSS tested | Untested | n/a |
-| Bloodborne | ✅ DLSS tested | Untested | Untested |
+| Bloodborne | ✅ DLSS tested | ✅ Tested (2x, Supermedo's port) | Untested |
 | Shadow of the Colossus | ✅ DLSS tested | ✅ Tested | Untested |
 | DriveClub | ✅ DLAA tested | Untested | Untested |
 | Demon's Souls | ✅ DLSS tested | ✅ Tested (2x) | Untested |
@@ -136,7 +136,7 @@ Tested = run in stereo and accepted. Untested = never run with this wrapper; it 
 | RPCS3 titles | n/a | n/a | ✅ Tested (RPCS3's own FSR output) |
 | DOOM (2016), Wolfenstein II, Cemu, Ryubing, Lichii titles | n/a | n/a | n/a |
 
-Frame generation carries both eyes in one image, so each eye has half the horizontal resolution while it is on.
+Frame generation over Streamline carries both eyes in one image, so each eye has half the horizontal resolution while it is on. Bloodborne calls DLSS Frame Generation directly: each eye gets its own, at full resolution.
 
 ## RPCS3
 
@@ -246,7 +246,7 @@ pause
 - Mario Kart World (Lichii): the shadows under the vehicles are wrong.
 - Gran Turismo Sport with DLSS Frame Generation has not been run.
 - DOOM: The Dark Ages hangs with the layer and has no profile.
-- Under frame generation each eye has half the horizontal resolution.
+- Under frame generation over Streamline each eye has half the horizontal resolution.
 
 ## Performance note
 

@@ -94,6 +94,10 @@ static bool ShouldDoubleImage(const VkImageCreateInfo& ci, const VkExtent2D& bb,
         return true;
     // Usage patterns a family decides (FamilyVK.h).
     if (FamiliesImageUsageRule(ci, bb, &familyDoubled, reason)) return familyDoubled;
+    // A copy of the whole picture that is only sampled: the picture before the UI, kept for frame generation.
+    if (ci.usage == (VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT) && ci.mipLevels == 1 && ci.arrayLayers == 1 &&
+        !blockCompressed && w == bb.width && h == bb.height)
+        return true;
     if (!depth && !color && !storage) { *reason = "noTargetUsage"; return false; }
     if (gInfo.RenderTargetCreationMode == 0) { *reason = "mode0"; return false; }
     if (gInfo.RenderTargetCreationMode == 1) return true;

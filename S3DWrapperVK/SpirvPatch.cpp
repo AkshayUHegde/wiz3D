@@ -118,11 +118,14 @@ uint32_t EmitShiftAmount(Builder& b, const Ids& id, uint32_t w, uint32_t& next, 
         b.Emit(spv::Op::OpSelect, { id.tFloat, c2, atFar, id.cFloat0, conv });
         conv = c2;
     }
-    // w floored at wMin (VKNearClamp): everything nearer gets wMin's parallax; wMin = 0 is a no-op.
-    const uint32_t pMin = NewId(), wMin = NewId(), below = NewId(), wc = NewId();
+    // w floored at wMin (VKNearClamp): everything nearer gets wMin's parallax. With none set (0) a vertex behind the camera
+    // keeps its negative w, or triangles that pass under the viewer bend and part from their neighbours.
+    const uint32_t pMin = NewId(), wMin = NewId(), under = NewId(), set = NewId(), below = NewId(), wc = NewId();
     b.Emit(spv::Op::OpAccessChain, { id.tPtrUniFloat, pMin, id.vParams, id.cInt2 });
     b.Emit(spv::Op::OpLoad, { id.tFloat, wMin, pMin });
-    b.Emit(spv::Op::OpFOrdLessThan, { id.tBool, below, w, wMin });
+    b.Emit(spv::Op::OpFOrdLessThan, { id.tBool, under, w, wMin });
+    b.Emit(spv::Op::OpFOrdGreaterThan, { id.tBool, set, wMin, id.cFloat0 });
+    b.Emit(spv::Op::OpLogicalAnd, { id.tBool, below, under, set });
     b.Emit(spv::Op::OpSelect, { id.tFloat, wc, below, wMin, w });
     const uint32_t diff = NewId(), shift = NewId();
     b.Emit(spv::Op::OpFSub, { id.tFloat, diff, wc, conv });
@@ -1800,12 +1803,14 @@ bool PatchSpirv(const uint32_t* code, size_t n, const SpirvRules& rules, std::ve
 }
 
 
-// (set << 32 | binding) of every storage buffer the module can write, for the dispatch-replay gate: HLSL-derived
-// SPIR-V marks read-only buffers NonWritable on the variable or on every block member.
-void AnalyzeStorageWrites(const uint32_t* code, size_t words, std::vector<uint64_t>& out)
+// (set << 32 | binding) of every storage buffer the module can write (HLSL marks read-only ones NonWritable, the variable
+// or every member). counts: atomics on buffers and no storage image, so a second run only counts again.
+void AnalyzeStorageWrites(const uint32_t* code, size_t words, std::vector<uint64_t>& out, bool* counts)
 {
     Module m;
     if (!m.Parse(code, words)) return;
+    bool images = false;
+    std::unordered_map<uint32_t, uint32_t> typeOf;   // pointers: chains and variables
     std::unordered_map<uint32_t, uint32_t> setOf, bindingOf, ptrPointee, ptrClass;
     std::unordered_map<uint32_t, bool> bufferBlock, nonWritableVar;
     std::unordered_map<uint32_t, uint32_t> structMembers, nonWritableMembers, arrayElem;
@@ -1826,10 +1831,19 @@ void AnalyzeStorageWrites(const uint32_t* code, size_t words, std::vector<uint64
         case spv::Op::OpTypePointer: ptrPointee[in.w[1]] = in.w[3]; ptrClass[in.w[1]] = in.w[2]; break;
         case spv::Op::OpTypeImage:
             if (in.count > 7 && in.w[3] == (uint32_t)spv::Dim::Buffer && in.w[7] == 2) storageTexel.insert(in.w[1]);
+            else if (in.count > 7 && in.w[3] != (uint32_t)spv::Dim::SubpassData && in.w[7] == 2) images = true;
             break;
         case spv::Op::OpTypeArray: case spv::Op::OpTypeRuntimeArray: arrayElem[in.w[1]] = in.w[2]; break;
-        default: break;
+        case spv::Op::OpVariable: case spv::Op::OpAccessChain: case spv::Op::OpInBoundsAccessChain: typeOf[in.w[2]] = in.w[1]; break;
+        default:
+            if (in.op >= spv::Op::OpAtomicExchange && in.op <= spv::Op::OpAtomicXor && typeOf.count(in.w[3]))
+            {
+                auto c = ptrClass.find(typeOf[in.w[3]]);
+                *counts = *counts || (c != ptrClass.end() && (c->second == (uint32_t)spv::StorageClass::StorageBuffer || c->second == (uint32_t)spv::StorageClass::Uniform));
+            }
+            break;
         }
+    if (images) *counts = false;
     for (const Inst& in : m.insts)
     {
         if (in.op != spv::Op::OpVariable) continue;

@@ -1942,10 +1942,14 @@ static bool BindComputeShadows(DeviceData* d, CmdState* s, bool shadows, bool fo
         // A dispatch is doubled only when it touches a doubled image, and not when it writes a storage buffer with
         // no sibling (shared state, which a replay would step twice); read-only bindings never block.
         const std::vector<uint64_t>* writes = nullptr;
+        // A pass that counts in buffers and has no storage image (GPU culling, with another shader's still bound) counts
+        // everything twice in a right run, unless the right set holds a copy of a range it writes.
+        bool own = true;
         if (!force)
         {
             auto pit = d->pipelines.find(s->compPipeline);
             if (pit != d->pipelines.end() && !pit->second.storageWrites.empty()) writes = &pit->second.storageWrites;
+            own = pit == d->pipelines.end() || !pit->second.countsOnly || pit->second.remapCS || Vk().VKBufferTwins;
         }
         bool images = force;
         for (uint32_t i = 0; i < gameSets && i < 32; ++i)
@@ -1968,7 +1972,7 @@ static bool BindComputeShadows(DeviceData* d, CmdState* s, bool shadows, bool fo
                         if (bit == d->buffers.end() || !bit->second.sibling)
                         {
                             // Request one, so later frames admit this dispatch.
-                            if (bit != d->buffers.end())
+                            if (own && bit != d->buffers.end())
                             {
                                 bool queued = false;
                                 for (VkBuffer q : d->pendingBufferSiblings) if (q == u.buffer) { queued = true; break; }
@@ -1976,11 +1980,12 @@ static bool BindComputeShadows(DeviceData* d, CmdState* s, bool shadows, bool fo
                             }
                             return false;
                         }
+                        if (u.shadowBuffer) own = true;
                     }
             }
             if (!s->compPushes[i].empty() && s->compPushLayout[i] == s->compLayout && PushesHaveStereo(d, s->compPushes[i], true)) images = true;
         }
-        if (!images) return false;
+        if (!images || !own) return false;
         for (uint32_t i = 0; i < gameSets && i < 32; ++i)
         {
             const SetBind& b = s->compSets[i];

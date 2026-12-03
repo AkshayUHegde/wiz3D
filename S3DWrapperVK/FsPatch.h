@@ -43,7 +43,8 @@ bool PatchScreenRayPositionFS(const uint32_t* code, size_t words, uint32_t stere
 
 // A compute pass's view ray rows.(ndc, 1) read at ndc.x - sep (stereo set member 0, 0 in the left run): far clouds.
 bool PatchSkyRaysCS(const uint32_t* code, size_t words, uint32_t stereoSet, std::vector<uint32_t>& out, unsigned* rays);
-// VKFarPlaneRays: a FS unprojecting M * (x, y, 0, 1) (reverse-Z infinity), divided by its own z or w, reads x - fsSep.
+// VKFarPlaneRays: a FS unprojecting M * (x, y, 0, 1) (reverse-Z infinity), divided by its own z or w, reads x - fsSep; the
+// same over |z| times a distance D is the pixel's position, moved by this eye's shift at w = D.
 bool PatchFarRaysFS(const uint32_t* code, size_t words, uint32_t stereoSet, std::vector<uint32_t>& out, unsigned* rays);
 // A compute pass rebuilding positions from such rays and projecting them through projBinding's members.
 // counts: rays, positions, projections.

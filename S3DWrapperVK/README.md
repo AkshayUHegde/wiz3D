@@ -39,7 +39,8 @@ those two variables set instead of the proxy. The launch scripts are in `wiki/AP
 - **DLSS-SR** gets a right-eye twin feature with its own history at the NGX exports (`NgxVK.cpp`). Its motion vectors are
   the ones replayed for the right eye, or a shifted copy of the left's where the image has no right-eye sibling.
 - **DLSS-G** over Streamline gets both eyes squeezed into one image, depth and motion too (`FrameGenVK.cpp`). Each present
-  takes the inputs tagged for its own frame number.
+  takes the inputs tagged for its own frame number. A game that calls DLSS-G through NGX itself (Bloodborne's port) gets a
+  right-eye twin feature instead, like DLSS-SR, at full resolution (`NgxVK.cpp`).
 
 ### The constants path (`DetectInverseMatrix`)
 

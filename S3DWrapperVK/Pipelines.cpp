@@ -409,8 +409,9 @@ static VkResult CreateShaderModuleImpl(
     // Compute modules land here; the writable-storage list feeds the
     // dispatch-replay gate (BindComputeShadows).
     std::vector<uint64_t> sw;
-    AnalyzeStorageWrites(pCreateInfo->pCode, words, sw);
-    // VKFarPlaneRays: the FS itself carries the right eye's far-field skew (fsSep, 0 in the left eye's set).
+    bool countsOnly = false;
+    AnalyzeStorageWrites(pCreateInfo->pCode, words, sw, &countsOnly);
+    // VKFarPlaneRays: the FS itself carries the right eye's skew (fsSep, 0 in the left eye's set).
     std::vector<uint32_t> farCode;
     unsigned farRays = 0;
     VkShaderModuleCreateInfo tci = *pCreateInfo;
@@ -418,7 +419,7 @@ static VkResult CreateShaderModuleImpl(
     {
         tci.codeSize = farCode.size() * 4;
         tci.pCode = farCode.data();
-        Log("[farray] FS %08X: %u far-plane view ray(s) at the right eye's x\n", Crc32(pCreateInfo->pCode, pCreateInfo->codeSize), farRays);
+        Log("[farray] FS %08X: %u far-plane view ray(s) or point(s) at the right eye's x\n", Crc32(pCreateInfo->pCode, pCreateInfo->codeSize), farRays);
         if (Vk().VKDumpModifiedShaders >= 2) DumpSpirv("farray", Crc32(pCreateInfo->pCode, pCreateInfo->codeSize), farCode.data(), farCode.size());
     }
     VkResult tail = d->CreateShaderModule(device, &tci, pAllocator, pShaderModule);
@@ -439,6 +440,7 @@ static VkResult CreateShaderModuleImpl(
         info.selfShifted = false;
         info.gsPassthrough = info.model == spv::ExecutionModel::Geometry && !strcmp(reason, "noEmit");
         info.storageWrites = std::move(sw);
+        info.countsOnly = countsOnly;
         if (info.model == spv::ExecutionModel::Fragment)
             for (size_t i = 5; i + 3 < words; )
             {
@@ -1165,7 +1167,12 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_CreateComputePipelines(
         info.remapCS = remap[i] != 0;
         if (pCreateInfos[i].stage.module == VK_NULL_HANDLE) ++d->statUnseenPipelines;   // inline SPIR-V or binaries
         auto mit = d->shaderModules.find(pCreateInfos[i].stage.module);
-        if (mit != d->shaderModules.end()) { info.storageWrites = mit->second.storageWrites; info.csCrc = mit->second.crc; }
+        if (mit != d->shaderModules.end())
+        {
+            info.storageWrites = mit->second.storageWrites;
+            info.countsOnly = mit->second.countsOnly;
+            info.csCrc = mit->second.crc;
+        }
         d->pipelines[pPipelines[i]] = info;
     }
     return r;

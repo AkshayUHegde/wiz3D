@@ -215,7 +215,7 @@
 		<File Name="NMS.exe" />
 		<!-- Distant and fog halos: FS sample the G-buffer at a copy of the clip position the VS keeps; it is shifted too -->
 		<VKScreenReadVaryings Value="1"/>
-		<!-- Clouds: the cloud march takes its ray from the far plane with the left camera; the right eye's x is moved -->
+		<!-- Clouds, sunlight, shadows and water: rays and positions built from the far plane with the left camera -->
 		<VKFarPlaneRays Value="1"/>
 	</Profile>
 	<Profile Name="Cemu">

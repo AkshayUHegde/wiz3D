@@ -395,6 +395,7 @@ struct ShaderModuleInfo
     uint32_t            posSet = 0, posBinding = 0, posOffset = 0;
     uint64_t            posMask = 0;      // bit per 16-byte register the position chain multiplies by
     std::vector<uint64_t> storageWrites;  // (set << 32 | binding) of writable storage buffers
+    bool                countsOnly = false;   // atomics on buffers, no storage image (AnalyzeStorageWrites)
     uint32_t            crc = 0;          // names the vk_<crc>_orig.spv dump and the pipeline rows
     bool                fsEyeOrigin = false;   // FS reads set 8 (reconstruction, windows); `original` is unpatched
     bool                fsCamera = false;      // patched by PatchCameraWindowsFS itself
@@ -433,6 +434,7 @@ struct PipelineInfo
     uint32_t            posSet = 0, posBinding = 0, posOffset = 0;
     uint64_t            posMask = 0;      // bit per 16-byte register the position chain multiplies by
     std::vector<uint64_t> storageWrites;  // compute: writable storage buffers, for the replay gate
+    bool                countsOnly = false;   // as ShaderModuleInfo's
     // Whether the last submit patched this pipeline's camera range (the replay is recorded before the submit): a served
     // draw binds the sep=0 set, an unserved one keeps the SPIR-V self-shift.
     bool                served = false;
@@ -925,7 +927,7 @@ bool PatchSpirv(const uint32_t* code, size_t words, const SpirvRules& rules, std
 // Uniform-block members a vertex shader multiplies into gl_Position (SpirvPatch.cpp).
 struct PositionUse { uint32_t set, binding, offset; bool matrix; int depth; };
 bool AnalyzePositionChain(const uint32_t* code, size_t words, std::vector<PositionUse>& out);
-void AnalyzeStorageWrites(const uint32_t* code, size_t words, std::vector<uint64_t>& out);
+void AnalyzeStorageWrites(const uint32_t* code, size_t words, std::vector<uint64_t>& out, bool* counts);
 
 void AnalyzeBlockMatrices(const uint32_t* code, size_t words, std::vector<BlockMatrix>& out);
 // The fragment / compute stereo patchers of FsPatch.cpp and CameraWindows.cpp are declared in FsPatch.h.
